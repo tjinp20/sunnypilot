@@ -1,0 +1,2 @@
+# Mockup stills are small and stay as normal git files, not in sunnypilot's LFS storage.
+*.png -filter binary
