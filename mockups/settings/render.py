@@ -42,7 +42,7 @@ CRV = "HONDA_CRV_6G"
 # every param the page can write, cleared between scenes
 PAGE_PARAMS = ("Mads", "IntelligentCruiseButtonManagement", "SmartCruiseControlVision", "ToyotaEnforceStockLongitudinal",
                "ToyotaStopAndGoHack", "ToyotaEnhancedBsm", "ToyotaTSS2Smooth", "AlphaLongitudinalEnabled", "OnroadCycleRequested",
-               "StatusStrip", "QuietMode", "GentleSounds",
+               "StatusStrip", "QuietMode", "GentleSounds", "EngageGlow", "CarLooks", "DriveRecap", "ScreenSaverEnabled",
                "MadsSteeringMode", "MadsUnifiedEngagementMode", "MadsMainCruiseAllowed", "AutoLaneChangeTimer", "AutoLaneChangeBsmDelay",
                "RoadEdgeLaneChangeEnabled", "BlinkerPauseLateralControl", "BlinkerMinLateralControlSpeed", "CustomAccIncrementsEnabled",
                "CustomAccShortPressIncrement", "CustomAccLongPressIncrement")
@@ -58,10 +58,15 @@ CARD_NAMES = {
   "StatusStrip": "status-strip",
   "QuietMode": "quiet-mode",
   "GentleSounds": "gentle-sounds",
+  "EngageGlow": "engage-glow",
+  "CarLooks": "car-looks",
+  "DriveRecap": "drive-recap",
+  "ScreenSaverEnabled": "night-road",
   # the cards that open a sub-page, by group
   "mads": "mads-options",
   "lane_change": "lane-change",
   "cruise_steps": "cruise-steps",
+  "looks": "looks",
   # the cards on the sub-pages
   "MadsSteeringMode": "when-braking",
   "MadsUnifiedEngagementMode": "engage-together",
@@ -89,7 +94,7 @@ class Scene:
   action: str = "cards"
   keys: tuple[str, ...] = ()
   caption: str = ""
-  group: str = ""                      # a sub-page of the page: mads, lane_change or cruise_steps
+  group: str = ""                      # a sub-page of the page: mads, lane_change, cruise_steps or looks
 
 
 # "driving" has to stay last: once the UI has seen the car on, it keeps that state
@@ -120,6 +125,7 @@ SCENES = {
                                        keys=("AutoLaneChangeBsmDelay",), caption="a Corolla that reports blind spots gets blind spot wait"),
   "crv-icbm-cruise-steps": Scene(CRV, {"IntelligentCruiseButtonManagement": True, "CustomAccIncrementsEnabled": True},
                                  group="cruise_steps", caption="CR-V with icbm on: cruise steps"),
+  "looks": Scene(CRV, group="looks", caption="a tap on looks, the same on every car"),
   "mads-off": Scene(CRV, {"Mads": False}, keys=("Mads", "mads"), caption="mads off: its options wait"),
   "corolla-driving": Scene(COROLLA, driving=True, caption="Corolla, car on and engaged"),
   "corolla-driving-lane-change": Scene(COROLLA, driving=True, group="lane_change", caption="lane change while engaged"),
@@ -260,6 +266,8 @@ def main():
       for group, group_card in page._group_cards.items():
         if group_card is card:
           return group.value
+      if card is page._looks_card:
+        return "looks"
       return getattr(card, "key", "")
 
     def group_script(name: str, scene: Scene, page):
@@ -327,7 +335,14 @@ def main():
           yield SETTLE_FRAMES
           print(f"{name}: offers {[(o.key, o.lock.value) for o in page._offers.values()]}", flush=True)
 
-          if scene.group:
+          if scene.group == "looks":
+            page._looks_card._click_callback()
+            yield SETTLE_FRAMES
+            for i, (key, card) in enumerate(page._looks_page._toggles.items()):
+              show_card(page._looks_page._scroller, card)
+              yield SCROLL_FRAMES
+              snap(name, f"{i + 1}-{CARD_NAMES[key]}")
+          elif scene.group:
             yield from group_script(name, scene, page)
           elif scene.action == "cards":
             cards = [item for item in page._scroller.items if item.is_visible]

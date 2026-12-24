@@ -8,14 +8,18 @@ car the device last drove, and says in plain words whether anything needs a look
   amber  something needs a look: offroad alerts, or always offroad is on
   grey   no car detected yet
 
+Behind it is an empty road under the sky as it is outside right now, from the height of the sun
+where the device last was.
+
 The status icons, the alerts pill, the taps and the wake animation are the stock ones.
 The version and branch are still under settings, software.
 
-The device keeps no time zone, so the time of day is worked out from the longitude of its
-last GPS position. Without a position, or before the clock is set, it says "Welcome back".
+The device keeps no time zone, so the time of day is worked out from its last GPS position.
+Without a position, or before the clock is set, it says "Welcome back" under an evening sky.
 """
 import datetime
 import json
+import math
 from enum import Enum
 
 import numpy as np
@@ -29,6 +33,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr, trn, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.sunnypilot.widgets.road_scene import DUSK, NIGHT_HOUR, SUNRISE_HOUR, SUNSET_HOUR, Look, RoadScene, look_at
 
 REFRESH_INTERVAL = 2.0  # seconds between looks at the clock, the car and the last position
 
@@ -53,11 +58,17 @@ GREEN = rl.Color(48, 209, 88, 255)
 AMBER = rl.Color(255, 159, 10, 255)
 GREY = rl.Color(150, 150, 155, 255)
 
-# warm glow in the two corners on the right: (center x past the right edge, center y, from the bottom edge instead of the top, radius, color, strength)
-GLOWS = (
-  (-40, -30, False, 330, (255, 94, 58), 120 / 255),
-  (20, 10, True, 260, (190, 60, 200), 80 / 255),
-)
+# the road runs off to the right, clear of the text
+ROAD_CENTER = 0.82
+ROAD_HALF_WIDTH = 0.34
+ROAD_TRAVEL = 0.35  # you are parked, so the dashes stay where they are
+SHADE = rl.Color(0, 0, 0, 133)  # over the left of the scene, so the text reads at midday too
+SHADE_WIDTH = 0.72
+FOOTER_HEIGHT = 64  # the bottom of the screen, where the status icons and the alerts pill are
+
+# height of the sun in degrees, and the hour in the scene that looks like it. Below the first it is night, above the last it is day
+MORNING_SUN = ((-12.0, 5.0), (2.0, SUNRISE_HOUR), (15.0, 9.0))
+EVENING_SUN = ((-12.0, NIGHT_HOUR), (-3.0, 19.5), (2.0, SUNSET_HOUR), (15.0, 16.0))
 
 GOOD_MORNING = tr_noop("Good morning")
 GOOD_AFTERNOON = tr_noop("Good afternoon")
@@ -101,8 +112,29 @@ def greeting(hour: float | None) -> str:
   return GOOD_EVENING
 
 
-def last_longitude(position: str | None) -> float | None:
-  """Longitude from the LastGPSPositionFused param, None when there is no usable position."""
+def sun_height(now_utc: datetime.datetime, latitude: float, longitude: float) -> tuple[float, bool]:
+  """How many degrees the sun is above the horizon, and whether it is still climbing. Good to about a degree."""
+  day = now_utc.timetuple().tm_yday
+  tilt = math.radians(-23.44 * math.cos(2 * math.pi * (day + 10) / 365))
+  b = 2 * math.pi * (day - 81) / 364
+  clock_error = (9.87 * math.sin(2 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)) / 60  # hours the sun runs ahead of the clock
+  solar_hour = (now_utc.hour + now_utc.minute / 60 + longitude / 15 + clock_error) % 24
+  angle, lat = math.radians(15 * (solar_hour - 12)), math.radians(latitude)
+  height = math.asin(math.sin(lat) * math.sin(tilt) + math.cos(lat) * math.cos(tilt) * math.cos(angle))
+  return math.degrees(height), solar_hour < 12
+
+
+def sky_look(now_utc: datetime.datetime | None, position: tuple[float, float] | None) -> Look:
+  """The sky outside right now. An evening sky when the time or the place is not known."""
+  if now_utc is None or position is None:
+    return DUSK
+  height, climbing = sun_height(now_utc, *position)
+  heights, hours = zip(*(MORNING_SUN if climbing else EVENING_SUN), strict=True)
+  return look_at(float(np.interp(height, heights, hours)))
+
+
+def last_position(position: str | None) -> tuple[float, float] | None:
+  """Latitude and longitude from the LastGPSPositionFused param, None when there is no usable position."""
   try:
     data = json.loads(position) if position else None
     latitude, longitude = float(data["latitude"]), float(data["longitude"])
@@ -110,7 +142,9 @@ def last_longitude(position: str | None) -> float | None:
     return None
   if latitude == 0.0 and longitude == 0.0:  # never had a fix
     return None
-  return longitude
+  if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+    return None
+  return latitude, longitude
 
 
 def readiness(alert_count: int, car_known: bool, always_offroad: bool) -> Readiness:
@@ -138,20 +172,6 @@ def readiness_text(state: Readiness, alert_count: int) -> str:
   return tr("Ready to drive")
 
 
-def glow_pixels(width: int, height: int) -> np.ndarray:
-  """The background as opaque RGBA: black with a warm glow in the top right and bottom right corners."""
-  yy, xx = np.mgrid[:height, :width] + 0.5
-  rgb = np.zeros((height, width, 3))
-  for dx, dy, from_bottom, radius, color, strength in GLOWS:
-    cx, cy = width + dx, (height + dy if from_bottom else dy)
-    alpha = (np.clip(1.0 - np.hypot(xx - cx, yy - cy) / radius, 0.0, 1.0) * strength)[..., None]
-    rgb = rgb * (1.0 - alpha) + np.array(color, dtype=float) * alpha
-  # a little noise before rounding keeps the dark gradient from showing bands
-  rgb += np.random.default_rng(0).uniform(-0.5, 0.5, rgb.shape)
-  pixels = np.dstack([np.clip(np.rint(rgb), 0, 255), np.full((height, width), 255.0)])
-  return np.ascontiguousarray(pixels.astype(np.uint8))
-
-
 def _faded(color: rl.Color, alpha: float) -> rl.Color:
   return rl.Color(color.r, color.g, color.b, round(color.a * alpha))
 
@@ -163,9 +183,9 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     self._font_car = gui_app.font(FontWeight.ROMAN)
     self._font_chip = gui_app.font(FontWeight.MEDIUM)
 
-    width, height = gui_app.width, gui_app.height
-    self._glow = rl.load_texture_from_image(rl.Image(None, width, height, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
-    rl.update_texture(self._glow, glow_pixels(width, height))
+    self._scene = RoadScene(gui_app.width, gui_app.height, ROAD_CENTER, ROAD_HALF_WIDTH)
+    self._look = DUSK
+    self._footer: rl.Texture | None = None  # the scene behind the status icons, while they fade in
 
     self._platforms = rules.load_platforms()
     self._last_refresh = float('-inf')
@@ -186,10 +206,10 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
 
   def _refresh(self):
     params = ui_state.params
-    hour = None
-    if system_time_valid():
-      hour = local_hour(datetime.datetime.now(datetime.UTC), last_longitude(params.get("LastGPSPositionFused")))
-    self._greeting = tr(greeting(hour))
+    now = datetime.datetime.now(datetime.UTC) if system_time_valid() else None
+    position = last_position(params.get("LastGPSPositionFused"))
+    self._greeting = tr(greeting(local_hour(now, position[1]) if now and position else None))
+    self._look = sky_look(now, position)
 
     CP = ui_state.CP
     self._car_known = rules.car_known(CP)
@@ -202,22 +222,47 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     return self._alert_count_callback() if self._alert_count_callback else 0
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # the chip says something needs a look, so a tap on it opens the alerts
+    # the chip says something needs a look, so a tap on it opens the alerts.
+    # a long press belongs to the home screen underneath (it switches experimental mode), so it opens nothing here either
     on_chip = rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._chip_rect)
-    if on_chip and self._alert_count() > 0 and self._on_alerts_click:
+    if on_chip and not self._did_long_press and self._alert_count() > 0 and self._on_alerts_click:
       self._on_alerts_click()
     else:
       super()._handle_mouse_release(mouse_pos)
 
+  def _save_footer(self):
+    """Keep a picture of the scene where the status icons go, before they are drawn over it."""
+    rl.cpu.target_raylib()
+    screen = rl.cpu.screen()  # rows from the bottom up, at the screen's own resolution
+    rows = round(FOOTER_HEIGHT * screen.shape[0] / gui_app.height)
+    pixels = np.ascontiguousarray(screen[:rows][::-1])
+    if self._footer is None:
+      image = rl.Image(None, pixels.shape[1], rows, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+      self._footer = rl.load_texture_from_image(image)
+    rl.update_texture(self._footer, pixels)
+
   def _fade_in(self, rect: rl.Rectangle, progress: float):
-    # the stock footer fades its icons in by drawing black over them. Here the background is the glow.
-    if progress < 1.0:
-      source = rl.Rectangle(rect.x - self.rect.x, rect.y - self.rect.y, rect.width, rect.height)
-      rl.draw_texture_pro(self._glow, source, rect, rl.Vector2(0, 0), 0.0, rl.Color(255, 255, 255, int(255 * (1.0 - progress))))
+    # the stock footer fades its icons in by drawing the black background over them. Here the background is the scene.
+    if progress >= 1.0 or self._footer is None:
+      return
+    k = self._footer.width / gui_app.width  # the picture is of the screen, so home may have slid since but the icons are where they are
+    source = rl.Rectangle(rect.x * k, (rect.y - (gui_app.height - FOOTER_HEIGHT)) * k, rect.width * k, rect.height * k)
+    rl.draw_texture_pro(self._footer, source, rect, rl.Vector2(0, 0), 0.0, rl.Color(255, 255, 255, int(255 * (1.0 - progress))))
+
+  def _render_scene(self):
+    r = self.rect
+    # home slides sideways when the driving screen comes in, and the scene slides with it
+    rl.rl_push_matrix()
+    rl.rl_translatef(r.x, r.y, 0)
+    self._scene.draw(self._look, rl.get_time(), ROAD_TRAVEL, moon=True)
+    rl.draw_rectangle_gradient_h(0, 0, int(r.width * SHADE_WIDTH), int(r.height), SHADE, rl.BLANK)
+    rl.rl_pop_matrix()
 
   def _render_header(self):
     r = self.rect
-    rl.draw_texture_ex(self._glow, rl.Vector2(r.x, r.y), 0.0, 1.0, rl.WHITE)
+    self._render_scene()
+    if self._wake_start is not None:
+      self._save_footer()
 
     # the greeting comes in first, then the car and the status chip, like the stock title and version
     title_progress = self._wake_progress(*WAKE_TITLE[:2])

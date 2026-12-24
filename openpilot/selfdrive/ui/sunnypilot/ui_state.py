@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import time
 from collections.abc import Callable
 from enum import Enum
 
@@ -14,10 +15,11 @@ from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
+from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
+from openpilot.system.ui.sunnypilot.widgets.screen_saver import make_screen_saver
 
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 
@@ -37,6 +39,10 @@ class UIStateSP:
   chestnut_active: bool | None
   chestnut_loading: bool
   is_offroad: Callable[[], bool]
+  sm: messaging.SubMaster
+  started: bool
+  ignition: bool
+  received_since_started: Callable[[str], bool]
 
   def __init__(self):
     self.params = Params()
@@ -50,8 +56,13 @@ class UIStateSP:
 
     self.sunnylink_state = SunnylinkState()
 
-    self.screensaver = ScreenSaverSP(params=self.params)
+    self.screensaver = make_screen_saver(self.params)
     self.screensaver_enabled: bool = False
+
+    self.drive_tracker = DriveTracker()
+    self.drive_recap: bool = True
+    self.engage_glow: bool = True
+    self.car_looks: bool = True
 
     self.active_bundle = None
     self.model_runner_tinygrad: bool = False
@@ -82,6 +93,16 @@ class UIStateSP:
       self.sunnylink_state.start()
     else:
       self.sunnylink_state.stop()
+    self._track_drive()
+
+  def _track_drive(self) -> None:
+    live = self.started and self.received_since_started("carState")
+    car_state, selfdrive_state = self.sm["carState"], self.sm["selfdriveState"]
+    # some cars do not report the speed on their dashboard
+    self.drive_tracker.update(time.monotonic(), self.ignition, self.started,
+                              speed=car_state.vEgo if live else 0.0, shown_speed=(car_state.vEgoCluster or car_state.vEgo) if live else 0.0,
+                              steering=live and self.lateral_active(self),
+                              alert_type=selfdrive_state.alertType if live else "", alert_status=selfdrive_state.alertStatus.raw if live else 0)
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):
@@ -149,7 +170,10 @@ class UIStateSP:
     self.blindspot = self.params.get_bool("BlindSpot")
     self.chevron_metrics = self.params.get("ChevronInfo")
     self.custom_interactive_timeout = self.params.get("InteractivityTimeout", return_default=True)
+    self.car_looks = bool(self.params.get("CarLooks", return_default=True))
     self.developer_ui = self.params.get("DevUIInfo")
+    self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
+    self.engage_glow = bool(self.params.get("EngageGlow", return_default=True))
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)

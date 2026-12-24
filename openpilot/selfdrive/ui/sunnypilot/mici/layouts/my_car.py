@@ -92,6 +92,10 @@ BSM_NOT_DETECTED = tr_noop("Blind spot status was not detected on this vehicle. 
 QUIET_PARAM = "QuietMode"
 GENTLE_PARAM = "GentleSounds"
 STRIP_PARAM = "StatusStrip"
+GLOW_PARAM = "EngageGlow"
+CAR_LOOKS_PARAM = "CarLooks"
+RECAP_PARAM = "DriveRecap"
+SCREEN_SAVER_PARAM = "ScreenSaverEnabled"
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,23 @@ DEVICE_SWITCHES = (
                tr_noop("Fill the driving screen with the camera, and show your speed, the set speed, and what sunnypilot is controlling " +
                        "in a strip along the bottom. Turn off for the stock side panel.")),
 )
+
+# the ones that only change how the device looks and sounds, on a page of their own
+LOOK_SWITCHES = (
+  DeviceSwitch(GLOW_PARAM, tr_noop("engage glow"), tr_noop("light on the strip"),
+               tr_noop("A light runs along the status strip when sunnypilot starts steering, and the edge fades out in white when it stops. " +
+                       "Needs the status strip.")),
+  DeviceSwitch(CAR_LOOKS_PARAM, tr_noop("car looks"), tr_noop("color and chime"),
+               tr_noop("Give each of your cars its own color around the status strip and its own engage chime: blue for the CR-V, purple for the " +
+                       "Corolla. Quiet mode mutes the chime. All other sounds stay the same.")),
+  DeviceSwitch(RECAP_PARAM, tr_noop("drive recap"), tr_noop("when you park"),
+               tr_noop("When you turn the car off after a drive, the sun goes down and a recap comes up: distance, time, top speed, how much " +
+                       "sunnypilot steered, and alerts. Tap to skip.")),
+  DeviceSwitch(SCREEN_SAVER_PARAM, tr_noop("night road"), tr_noop("screensaver"),
+               tr_noop("Show a road at night for a few minutes when the device is parked and idle, instead of turning the screen off right away.")),
+)
+LOOKS_TITLE = tr_noop("looks")
+LOOKS_HINT = tr_noop("glow, recap, chimes")
 
 NO_CAR_TITLE = tr_noop("no car yet")
 NO_CAR_LINE = tr_noop("start your car once so sunnypilot can detect it")
@@ -161,6 +182,47 @@ class CarSettingToggle(BigToggle):
     self._on_request(self.key, not self._checked)
 
 
+def set_device_switch(param: str, state: bool):
+  ui_state.params.put_bool(param, state, block=True)
+  ui_state.update_params()  # the screens read these from ui_state. The sound process reads its own itself
+
+
+def device_toggles(switches: tuple[DeviceSwitch, ...]) -> dict[str, BigToggle]:
+  return {
+    switch.param: BigToggle(tr(switch.title), tr(switch.hint), description=tr(switch.description),
+                            toggle_callback=lambda state, param=switch.param: set_device_switch(param, state))
+    for switch in switches
+  }
+
+
+def sync_device_toggles(toggles: dict[str, BigToggle]):
+  for param, toggle in toggles.items():
+    toggle.set_checked(bool(ui_state.params.get(param, return_default=True)))
+
+
+class LooksPage(NavScroller):
+  """The switches for how the device looks and sounds."""
+
+  def __init__(self):
+    super().__init__()
+    self._last_sync = 0.0
+    self._toggles = device_toggles(LOOK_SWITCHES)
+    self._scroller.add_widgets(list(self._toggles.values()))
+
+  def show_event(self):
+    super().show_event()
+    self._sync()
+
+  def _update_state(self):
+    super()._update_state()
+    if rl.get_time() - self._last_sync > SYNC_INTERVAL:
+      self._sync()
+
+  def _sync(self):
+    self._last_sync = rl.get_time()
+    sync_device_toggles(self._toggles)
+
+
 class MyCarLayoutMici(NavScroller):
   """The detected car, what sunnypilot controls in it, and the driving settings that apply to it."""
 
@@ -188,17 +250,15 @@ class MyCarLayoutMici(NavScroller):
       card.set_visible(lambda g=group: g in self._groups)
       card.set_enabled(lambda g=group: g in self._groups and driving.rules.group_lock(self._groups[g]) == driving.Lock.NONE)
 
-    self._device_toggles = {
-      switch.param: BigToggle(tr(switch.title), tr(switch.hint), description=tr(switch.description),
-                              toggle_callback=lambda state, param=switch.param: self._on_device_switch(param, state))
-      for switch in DEVICE_SWITCHES
-    }
+    self._device_toggles = device_toggles(DEVICE_SWITCHES)
+    self._looks_page = LooksPage()
+    self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
 
     # the MADS options sit right after MADS, the other two groups after the car's own toggles
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values()])
+                                *self._device_toggles.values(), self._looks_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -224,8 +284,7 @@ class MyCarLayoutMici(NavScroller):
                                     enforce_stock=params.get_bool(rules.TOYOTA_STOCK_LONG),
                                     engaged=ui_state.engaged, offroad=ui_state.is_offroad())
     self._offers = {offer.key: offer for offer in offers}
-    for param, toggle in self._device_toggles.items():
-      toggle.set_checked(bool(params.get(param, return_default=True)))
+    sync_device_toggles(self._device_toggles)
 
     self._groups = driving.current_groups()
     for group, group_offers in self._groups.items():
@@ -264,11 +323,6 @@ class MyCarLayoutMici(NavScroller):
       parts.append(tr(BSM_NOT_NEEDED if offer.redundant else BSM_NOT_DETECTED))
     parts.append(tr(TEXT[key].description))
     return " ".join(parts)
-
-  @staticmethod
-  def _on_device_switch(param: str, state: bool):
-    ui_state.params.put_bool(param, state, block=True)
-    ui_state.update_params()  # the driving screen reads the strip from ui_state. The sound process reads quiet mode itself
 
   def _on_request(self, key: str, state: bool):
     offer = self._offers.get(key)

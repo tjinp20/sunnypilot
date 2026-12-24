@@ -12,6 +12,8 @@ The second item reads "Speed" when sunnypilot controls gas and brake in this car
 the car's brand when its own adaptive cruise does. That is the difference a driver who
 moves one device between cars needs to see at a glance.
 
+A light runs along its edge when steering turns on, and a car with its own look colors that edge: see strip_light.
+
 The strip stands in for the side panel's steering wheel and following distance icons.
 The steering bar, the confidence dot and driver monitoring are not changed. While an alert
 shows, the driving screen goes back to the stock layout, side panel included.
@@ -27,7 +29,9 @@ import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import EdgeLight, SteeringLight
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.sunnypilot.selfdrive.ui.car_looks import car_look
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -92,9 +96,24 @@ def fit(width: float, speed_w: float, set_label_w: float, set_speed_w: float, ic
   return False, False, False
 
 
+def detected_car():
+  """The car params of this drive, or of the last one until they are in."""
+  return ui_state.sm['carParams'] if ui_state.received_since_started('carParams') else ui_state.CP
+
+
+def car_accent() -> tuple[int, int, int] | None:
+  look = car_look(detected_car()) if ui_state.car_looks else None
+  return look.accent if look is not None else None
+
+
+def steering_on() -> bool:
+  """Overriding counts as on: it comes and goes with every nudge of the wheel, and that is no reason to light up."""
+  return ui_state.status not in (UIStatus.DISENGAGED, UIStatus.LONG_ONLY)
+
+
 def car_cruise_label() -> str:
   """Whose cruise control keeps the speed when sunnypilot does not: the car's brand."""
-  car_params = ui_state.sm['carParams'] if ui_state.received_since_started('carParams') else ui_state.CP
+  car_params = detected_car()
   brand = str(car_params.brand) if car_params is not None else ''
   if not brand or brand == 'mock':
     return tr("Car")
@@ -127,6 +146,8 @@ class StatusStrip(Widget):
     self._txt_wheel = gui_app.texture('icons_mici/wheel.png', ICON_SIZE, ICON_SIZE)
     self._txt_dial = gui_app.texture('icons_mici/longitudinal/speed_dial.png', round(ICON_SIZE * 56 / 48), ICON_SIZE, keep_aspect_ratio=False)
     self._backgrounds: dict[tuple[int, int], rl.Texture] = {}
+    self._edges: dict[tuple[int, int], EdgeLight] = {}
+    self._steering_light = SteeringLight()
 
     dt = 1 / gui_app.target_fps
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, dt)
@@ -157,6 +178,17 @@ class StatusStrip(Widget):
       self._backgrounds[key] = texture
     return self._backgrounds[key]
 
+  def _draw_edge_light(self, rect: rl.Rectangle) -> None:
+    now = rl.get_time()
+    self._steering_light.update(now, steering_on())
+    tint, strength, sweep = self._steering_light.light(now, car_accent(), ui_state.engage_glow)
+    if strength <= 0.01 and sweep is None:
+      return
+    key = (round(rect.width), round(rect.height))
+    if key not in self._edges:
+      self._edges[key] = EdgeLight(*key)
+    self._edges[key].draw(rect.x, rect.y, tint, strength, sweep)
+
   def _items(self) -> tuple[tuple[rl.Texture, str, rl.Color, rl.Color], ...]:
     """Steering and speed, each as (icon, word, icon color, word color)."""
     S = UIStatus
@@ -180,6 +212,7 @@ class StatusStrip(Widget):
   def _render(self, rect: rl.Rectangle) -> None:
     set_speed_alpha = self._set_speed_alpha_filter.update(float(self._cruise_set))
     rl.draw_texture_ex(self._background(round(rect.width), round(rect.height)), rl.Vector2(rect.x, rect.y), 0.0, 1.0, rl.WHITE)
+    self._draw_edge_light(rect)
 
     items = self._items()
     max_label = tr("MAX")

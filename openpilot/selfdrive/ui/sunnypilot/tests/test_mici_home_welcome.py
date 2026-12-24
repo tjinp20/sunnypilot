@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 
 import datetime
+import itertools
 import json
 from unittest import mock
 
@@ -16,6 +17,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts import home_welcome
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home_welcome import MiciHomeWelcome, Readiness
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import MousePos
+from openpilot.system.ui.sunnypilot.widgets import road_scene
 
 
 def utc(hour: int, minute: int = 0) -> datetime.datetime:
@@ -43,12 +45,42 @@ class TestMiciHomeWelcome(OpenpilotTestCase):
   def test_greeting_without_a_clock_or_position(self):
     assert home_welcome.greeting(None) == "Welcome back"
 
-  def test_last_longitude(self):
-    assert home_welcome.last_longitude(json.dumps({"latitude": 39.0, "longitude": -77.1})) == -77.1
+  def test_last_position(self):
+    assert home_welcome.last_position(json.dumps({"latitude": 39.0, "longitude": -105.0})) == (39.0, -105.0)
     for position in (None, "", "{}", "not json", "[]", json.dumps({"latitude": 39.0}), json.dumps({"latitude": "x", "longitude": 1}),
-                     json.dumps({"latitude": 0.0, "longitude": 0.0})):
+                     json.dumps({"latitude": 0.0, "longitude": 0.0}), json.dumps({"latitude": 95.0, "longitude": 1.0})):
       with self.subTest(position=position):
-        assert home_welcome.last_longitude(position) is None
+        assert home_welcome.last_position(position) is None
+
+  def test_sun_height(self):
+    # sunrise and sunset from the almanac, when the sun is on the horizon to within a degree or so
+    for when, latitude, longitude, climbing in (
+      (datetime.datetime(2026, 12, 23, 14, 18), 39.74, -104.99, True),  # Denver, 7:18 am
+      (datetime.datetime(2026, 12, 23, 23, 40), 39.74, -104.99, False),  # 4:40 pm
+      (datetime.datetime(2026, 6, 21, 11, 32), 39.74, -104.99, True),  # 5:32 am
+      (datetime.datetime(2026, 6, 22, 2, 31), 39.74, -104.99, False),  # 8:31 pm, already tomorrow in UTC
+    ):
+      with self.subTest(when=when):
+        height, rising = home_welcome.sun_height(when.replace(tzinfo=datetime.UTC), latitude, longitude)
+        assert abs(height) < 2 and rising == climbing
+
+  def test_sky_follows_the_sun_outside(self):
+    denver = (39.74, -104.99)
+    assert home_welcome.sky_look(utc(19), denver) == road_scene.DAY  # noon
+    assert home_welcome.sky_look(utc(5), denver) == road_scene.NIGHT  # 10 pm
+    evening = home_welcome.sky_look(utc(23, 39), denver)
+    assert 0 < evening.height < 0.62 and evening.low[0] > evening.low[2]  # the sun on the horizon in a warm sky
+    summer = datetime.datetime(2026, 6, 21, 23, 39, tzinfo=datetime.UTC)
+    assert home_welcome.sky_look(summer, denver) == road_scene.DAY  # the same clock time in June
+
+  def test_sky_changes_slowly(self):
+    for latitude in (0.0, 39.74, 55.0, -33.9):  # closer to the poles dusk turns straight into dawn at midnight in summer
+      looks = [home_welcome.sky_look(utc(0) + datetime.timedelta(minutes=i), (latitude, -104.99)) for i in range(24 * 60 + 1)]
+      for a, b in itertools.pairwise(looks):
+        assert abs(a.height - b.height) < 0.12
+
+  def test_evening_sky_without_a_clock_or_position(self):
+    assert home_welcome.sky_look(None, (39.74, -104.99)) == home_welcome.sky_look(utc(17), None) == road_scene.DUSK
 
   def test_readiness_says_the_most_pressing_thing(self):
     assert home_welcome.readiness(0, car_known=True, always_offroad=False) == Readiness.READY
@@ -88,18 +120,11 @@ class TestMiciHomeWelcome(OpenpilotTestCase):
     assert home_welcome.readiness_text(Readiness.NO_CAR, 0) == "Start your car to set up"
     assert set(home_welcome.DOT_COLORS) == set(Readiness)
 
-  def test_background_is_black_with_a_glow_on_the_right(self):
-    pixels = home_welcome.glow_pixels(536, 240)
-    assert pixels.shape == (240, 536, 4) and pixels.dtype.name == 'uint8'
-    assert (pixels[..., 3] == 255).all()  # opaque, it is the background
-    assert pixels[:, :150, :3].max() <= 12  # dark under the text on the left
-    r, g, b = (int(v) for v in pixels[10, 520, :3])
-    assert r > 80 and r > g and r > b  # warm in the top right corner
-
   def _home(self, alert_count: int):
     home = object.__new__(MiciHomeWelcome)
     home._rect = rl.Rectangle(0, 0, 536, 240)
     home._chip_rect = rl.Rectangle(16, 128, 280, 46)
+    home._did_long_press = False
     home.opened = []
     home._alert_count_callback = lambda: alert_count
     home._on_alerts_click = lambda: home.opened.append("alerts")
@@ -122,3 +147,13 @@ class TestMiciHomeWelcome(OpenpilotTestCase):
     home._handle_mouse_release(MousePos(100, 150))
     home._handle_mouse_release(MousePos(500, 200))
     assert home.opened == ["settings"]
+
+  def test_a_long_press_opens_nothing(self):
+    # holding the home screen switches experimental mode on this base, so letting go must not also open a page
+    for position in (MousePos(100, 150), MousePos(100, 40), MousePos(500, 200)):  # chip, settings side, alerts side
+      with self.subTest(position=position):
+        home = self._home(alert_count=2)
+        home._did_long_press = True
+        home._handle_mouse_release(position)
+        assert home.opened == []
+        assert not home._did_long_press  # the next tap is a normal tap again

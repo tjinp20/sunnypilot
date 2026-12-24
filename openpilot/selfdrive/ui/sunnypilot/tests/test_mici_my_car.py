@@ -4,6 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+from typing import Any
 from unittest import mock
 
 from openpilot.cereal import log
@@ -90,11 +91,11 @@ class TestMyCarPage(OpenpilotTestCase):
       page = self.open_page(platform)
       toggle = page._device_toggles[my_car.STRIP_PARAM]
       assert toggle.checked  # on unless turned off
-      page._on_device_switch(my_car.STRIP_PARAM, False)
+      my_car.set_device_switch(my_car.STRIP_PARAM, False)
       assert not self.params.get_bool(my_car.STRIP_PARAM)
       page._sync()
       assert not toggle.checked
-      page._on_device_switch(my_car.STRIP_PARAM, True)
+      my_car.set_device_switch(my_car.STRIP_PARAM, True)
       page._sync()
       assert toggle.checked
 
@@ -110,14 +111,14 @@ class TestMyCarPage(OpenpilotTestCase):
     sounds = QuietMode()  # what the sound process uses to decide
     assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
 
-    page._on_device_switch(my_car.QUIET_PARAM, True)
+    my_car.set_device_switch(my_car.QUIET_PARAM, True)
     page._sync()
     assert toggle.checked
     sounds = QuietMode()
     assert not any(sounds.should_play_sound(alert) for alert in chimes)
     assert all(sounds.should_play_sound(alert) for alert in warnings)  # nothing that repeats until you act is ever muted
 
-    page._on_device_switch(my_car.QUIET_PARAM, False)
+    my_car.set_device_switch(my_car.QUIET_PARAM, False)
     sounds = QuietMode()
     assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
 
@@ -125,19 +126,34 @@ class TestMyCarPage(OpenpilotTestCase):
     page = self.open_page(COROLLA)
     toggle = page._device_toggles[my_car.GENTLE_PARAM]
     assert toggle.checked  # on unless turned off
-    page._on_device_switch(my_car.GENTLE_PARAM, False)
+    my_car.set_device_switch(my_car.GENTLE_PARAM, False)
     assert not self.params.get_bool(my_car.GENTLE_PARAM)
     page._sync()
     assert not toggle.checked
     assert [switch.param for switch in my_car.DEVICE_SWITCHES] == [my_car.QUIET_PARAM, my_car.GENTLE_PARAM, my_car.STRIP_PARAM]
+
+  def test_look_switches(self):
+    self.open_page(CRV)
+    params = [switch.param for switch in my_car.LOOK_SWITCHES]
+    assert params == ["EngageGlow", "CarLooks", "DriveRecap", "ScreenSaverEnabled"]
+    toggles: Any = {param: FakeToggle() for param in params}
+    my_car.sync_device_toggles(toggles)
+    assert all(toggle.checked for toggle in toggles.values())  # on unless turned off
+    for param in params:
+      my_car.set_device_switch(param, False)
+      my_car.sync_device_toggles(toggles)
+      assert not self.params.get_bool(param) and not toggles[param].checked
+      assert all(toggles[other].checked for other in params if other != param)
+      my_car.set_device_switch(param, True)
+      my_car.sync_device_toggles(toggles)
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched
     stages = [EVENTS[name][ET.PERMANENT].audible_alert for name in
               (EventName.driverDistracted1, EventName.driverDistracted2, EventName.driverDistracted3)]
     assert stages == [AudibleAlert.preAlert, AudibleAlert.promptDistracted, AudibleAlert.warningImmediateUser]
-    page = self.open_page(CRV)
-    page._on_device_switch(my_car.QUIET_PARAM, True)
+    self.open_page(CRV)
+    my_car.set_device_switch(my_car.QUIET_PARAM, True)
     assert [QuietMode().should_play_sound(alert) for alert in stages] == [False, True, True]
 
   def test_plain_toggle_writes_at_once(self):

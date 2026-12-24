@@ -128,6 +128,7 @@ def publish(pm: messaging.PubMaster, drive: Drive) -> None:
 
   cp = _msg("carParams")
   cp.carParams.brand = drive.cruise_brand.lower()
+  cp.carParams.carFingerprint = {"Honda": "HONDA_CRV_6G", "Toyota": "TOYOTA_COROLLA_TSS2"}[drive.cruise_brand]
   cp.carParams.openpilotLongitudinalControl = drive.sp_controls_speed
   pm.send("carParams", cp)
 

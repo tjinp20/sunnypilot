@@ -32,9 +32,12 @@ the device last detected, and says in one line whether anything needs a look:
 The status icons, the alerts pill, the taps and the wake animation are the stock ones. The
 version and branch are no longer on the home screen. They are still under settings, software.
 
-The device keeps no time zone, so the time of day comes from the longitude of its last GPS
-position (morning from 4, afternoon from 12, evening from 5). That can be an hour off around
-those times. With no position, or before the clock is set, it says "Welcome back".
+Behind it is the road from the loading screen, under the sky as it is outside: dawn, day, sunset,
+dusk or night, from the height of the sun where the device last was. That follows the seasons.
+
+The device keeps no time zone, so the greeting goes by the longitude of its last GPS position
+(morning from 4, afternoon from 12, evening from 5). That can be an hour off around those times.
+With no position, or before the clock is set, it says "Welcome back" under an evening sky.
 
 The names starting with `welcome` photograph the real screen, not a mockup, and `sheet.py`
 stacks them into `home/out/welcome-built.png`:
@@ -83,8 +86,9 @@ to the stock layout on its own, so alerts look exactly as they do without the st
 The comma four menu has a "my car" page (`openpilot/selfdrive/ui/sunnypilot/mici/layouts/my_car.py`,
 with its rules in `my_car_rules.py`). It names the detected car, says what sunnypilot
 controls in it, and offers only the driving settings that apply to that car. The last
-three cards are there for every car: "quiet mode", "soft sounds" and the "status strip"
-switch for the driving screen.
+four cards are there for every car: "quiet mode", "soft sounds", the "status strip"
+switch for the driving screen, and "looks", which opens a page with the switches for the
+engage glow, the car looks, the drive recap and the night road screensaver.
 
 Quiet mode is sunnypilot's own setting (`QuietMode`), which the comma four menu did not
 show. It mutes the engage, disengage and refuse chimes, one time prompts, and the first
@@ -119,6 +123,45 @@ smart cruise.
 
     python mockups/settings/render.py
     python mockups/settings/render.py corolla crv
+
+## Loading screen
+
+The screen shown while openpilot starts. The sunrise was picked and is the real one now:
+`openpilot/system/ui/sunnypilot/widgets/sunrise_spinner.py`, started by `openpilot/system/ui/spinner.py`. The light
+spreading along the horizon is the real progress. The sky also brightens with time, because on a normal start the
+progress sits at 0 for most of the few seconds this is up. The bigger devices keep the stock spinner, and so does the
+comma four if the sunrise ever fails to draw. In December it snows, as long as the clock is set.
+
+`loading/screens.py` keeps the two directions that were not picked, `gauge` and `trails`.
+
+    WINDOWED=1 python mockups/loading/render.py sunrise
+
+The comma logo shown for the first couple of seconds belongs to the system image, not to this repo.
+
+## Seven ideas in the same style, as built
+
+All seven are part of the fork now. They share one road, `openpilot/system/ui/sunnypilot/widgets/road_scene.py`.
+
+1. Drive recap and
+2. sunset goodbye, when you park: `openpilot/selfdrive/ui/sunnypilot/mici/layouts/drive_goodbye.py`. The numbers come from
+   `openpilot/sunnypilot/selfdrive/ui/drive_tracker.py`, which adds up the drive while it happens and saves nothing. A tap
+   skips to the recap, another one goes home, and starting the car takes it away. It only comes up over the main screen,
+   and not after less than a quarter of a mile.
+3. Home sky: see the welcome home screen above.
+4. Night road screensaver: `NightRoadScreenSaver` in `openpilot/system/ui/sunnypilot/widgets/screen_saver.py`. It takes the
+   place of the bouncing sunnypilot name on the comma four, with the same timing.
+5. December snow on the loading screen: see above.
+6. Engage glow: `openpilot/selfdrive/ui/sunnypilot/mici/onroad/strip_light.py`, part of the status strip. Like the strip it is
+   gone while an alert shows. Overriding does not set it off again.
+7. A look for each car: `openpilot/sunnypilot/selfdrive/ui/car_looks.py` has the color and the notes, and `car_chimes.py` next
+   to it plays them. Only the engage chime changes, at the level of the one it replaces. Quiet mode mutes it like before.
+   Every other sound is exactly as it was, and a car that is not in the list looks and sounds like stock.
+
+`ideas/clips.py` drives these real screens with sample messages and a sample drive. The home sky runs through a
+December day.
+
+    python mockups/ideas/render.py park frames_dir
+    python mockups/ideas/render.py chimes
 
 ## Gentle sounds
 
