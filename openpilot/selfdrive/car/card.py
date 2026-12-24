@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.per_car_memory import swap_per_car_memory
 
 REPLAY = "REPLAY" in os.environ
 
@@ -161,6 +162,12 @@ class Car:
     prev_cp = self.params.get("CarParamsPersistent")
     if prev_cp is not None:
       self.params.put("CarParamsPrevRoute", prev_cp, block=True)
+
+    # sunnypilot: per-car memory. On a car change, stash the last car's learned values and bring back this car's.
+    # Must stay after the CarParamsPrevRoute write above and before the CarParams write below:
+    # calibrationd, paramsd, lagd and torqued block on CarParams, then compare it with CarParamsPrevRoute.
+    if not REPLAY:
+      swap_per_car_memory(self.params, self.CP)
 
     # Write CarParams for controls and radard
     cp_bytes = self.CP.to_bytes()

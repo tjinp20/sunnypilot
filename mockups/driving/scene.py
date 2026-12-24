@@ -7,12 +7,13 @@ markings lined up with the lane lines and path that the real widgets draw on top
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from openpilot.cereal import log, messaging
+from openpilot.cereal import custom, log, messaging
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 MPH = 0.44704
@@ -23,7 +24,7 @@ RADAR_TO_CAMERA = 1.52
 SERVICES = [
   "deviceState", "pandaStates", "carState", "selfdriveState", "modelV2", "extrinsicsCalibration", "radarState",
   "carOutput", "carControl", "controlsState", "driverMonitoringState", "driverStateV2", "longitudinalPlan",
-  "narrowRoadCameraState",
+  "narrowRoadCameraState", "carParams", "selfdriveStateSP",
 ]
 
 
@@ -38,10 +39,26 @@ class Drive:
   lead_m: float = 42.0  # distance to the car ahead
   curve: float = 0.00042  # road bends gently to the right
   accel: float = 0.25
+  # what the driver and sunnypilot are doing
+  engaged: bool = True
+  overriding: bool = False  # hands or foot overriding while engaged
+  steering_only: bool = False  # MADS: sunnypilot steers with cruise off
+  cruise_set: bool = True
+  alert: tuple[str, str, str, str, str] | None = None  # title, detail, size, status, event name
+  navigation: bool = False  # the navigation panel takes the right side of the screen
+  metric: bool = False
 
 
 COROLLA = Drive()
 CRV = Drive(car="Honda CR-V Hybrid", sp_controls_speed=False, cruise_brand="Honda")
+
+DISENGAGED = replace(COROLLA, engaged=False, cruise_set=False)
+OVERRIDING = replace(COROLLA, overriding=True)
+CRV_STEERING_ONLY = replace(CRV, engaged=False, steering_only=True, cruise_set=False)
+ALERT = replace(COROLLA, alert=("TAKE CONTROL IMMEDIATELY", "Steering Temporarily Unavailable", "full", "critical", "steerTempUnavailable"))
+LANE_CHANGE = replace(COROLLA, alert=("Steer Left to Start Lane Change Once Safe", "", "small", "normal", "preLaneChangeLeft"))
+NAVIGATION = replace(COROLLA, navigation=True)
+METRIC = replace(CRV, metric=True)
 
 
 def center(drive: Drive, x):
@@ -78,20 +95,41 @@ def publish(pm: messaging.PubMaster, drive: Drive) -> None:
   cs = _msg("carState")
   cs.carState.vEgo = v
   cs.carState.vEgoCluster = v
-  cs.carState.vCruise = drive.set_speed_mph * 1.609344
-  cs.carState.vCruiseCluster = drive.set_speed_mph * 1.609344
+  set_speed_kph = drive.set_speed_mph * 1.609344 if drive.cruise_set else 255  # 255 is "not set"
+  cs.carState.vCruise = set_speed_kph
+  cs.carState.vCruiseCluster = set_speed_kph
   cs.carState.steeringAngleDeg = -6.0
-  cs.carState.cruiseState.enabled = True
+  cs.carState.cruiseState.enabled = drive.engaged
   cs.carState.cruiseState.available = True
   pm.send("carState", cs)
 
+  State = log.SelfdriveState.OpenpilotState
   ss = _msg("selfdriveState")
-  ss.selfdriveState.enabled = True
-  ss.selfdriveState.active = True
+  ss.selfdriveState.enabled = drive.engaged
+  ss.selfdriveState.active = drive.engaged
   ss.selfdriveState.engageable = True
-  ss.selfdriveState.state = log.SelfdriveState.OpenpilotState.enabled
+  ss.selfdriveState.state = State.overriding if drive.overriding else State.enabled if drive.engaged else State.disabled
   ss.selfdriveState.personality = log.LongitudinalPersonality.standard
+  if drive.alert is not None:
+    text1, text2, size, status, event = drive.alert
+    ss.selfdriveState.alertText1, ss.selfdriveState.alertText2 = text1, text2
+    ss.selfdriveState.alertSize = getattr(log.SelfdriveState.AlertSize, size)
+    ss.selfdriveState.alertStatus = getattr(log.SelfdriveState.AlertStatus, status)
+    ss.selfdriveState.alertType = f"{event}/warning"
   pm.send("selfdriveState", ss)
+
+  sp = _msg("selfdriveStateSP")
+  if drive.steering_only:
+    sp.selfdriveStateSP.mads.available = True
+    sp.selfdriveStateSP.mads.enabled = True
+    sp.selfdriveStateSP.mads.active = True
+    sp.selfdriveStateSP.mads.state = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState.enabled
+  pm.send("selfdriveStateSP", sp)
+
+  cp = _msg("carParams")
+  cp.carParams.brand = drive.cruise_brand.lower()
+  cp.carParams.openpilotLongitudinalControl = drive.sp_controls_speed
+  pm.send("carParams", cp)
 
   cal = _msg("extrinsicsCalibration")
   cal.extrinsicsCalibration.rpyCalib = [0.0, 0.0, 0.0]
@@ -131,8 +169,8 @@ def publish(pm: messaging.PubMaster, drive: Drive) -> None:
   pm.send("carOutput", co)
 
   cc = _msg("carControl")
-  cc.carControl.latActive = True
-  cc.carControl.enabled = True
+  cc.carControl.latActive = drive.engaged or drive.steering_only
+  cc.carControl.enabled = drive.engaged
   pm.send("carControl", cc)
 
   ctl = _msg("controlsState")
@@ -173,7 +211,7 @@ class Projector:
 def _strip(draw: ImageDraw.ImageDraw, proj: Projector, drive: Drive, xs, left: float, right: float, near_color, far_color, far: float = 160.0):
   """Fill the ground between two lateral offsets, slice by slice, fading with distance."""
   near_color, far_color = np.array(near_color, dtype=float), np.array(far_color, dtype=float)
-  for x0, x1 in zip(xs[:-1], xs[1:], strict=True):
+  for x0, x1 in pairwise(xs):
     f = min(1.0, ((x0 + x1) / 2) / far) ** 0.6
     color = tuple(int(c) for c in near_color + (far_color - near_color) * f)
     quad = proj.ground([x0, x0, x1, x1], [center(drive, x0) + left, center(drive, x0) + right, center(drive, x1) + right, center(drive, x1) + left])

@@ -14,15 +14,14 @@ import sys
 import numpy as np
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import DEFAULT_DEVICE_CAMERA, AugmentedRoadView
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import _draw_text as hud_text  # white text with the stock soft shadow
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "home"))
-from variants import draw_text, text_width  # noqa: E402
+from variants import draw_text, text_width
 
-import scene  # noqa: E402
+import scene
 
 WHITE = rl.Color(255, 255, 255, 255)
 SOFT = rl.Color(255, 255, 255, 166)
@@ -230,11 +229,22 @@ class DriveStrip(RoadView):
 
 
 SCREENS = {
-  # name: (class, drive)
-  "today": (DriveToday, scene.COROLLA),
-  "today-crv": (DriveToday, scene.CRV),
-  "speed": (DriveSpeed, scene.COROLLA),
-  "night": (DriveNight, scene.COROLLA),
-  "strip": (DriveStrip, scene.COROLLA),
-  "strip-crv": (DriveStrip, scene.CRV),
+  # name: (class, drive, status strip on)
+  # the design mockups, drawn over the stock layout
+  "today": (DriveToday, scene.COROLLA, False),
+  "today-crv": (DriveToday, scene.CRV, False),
+  "speed": (DriveSpeed, scene.COROLLA, False),
+  "night": (DriveNight, scene.COROLLA, False),
+  "strip": (DriveStrip, scene.COROLLA, False),
+  "strip-crv": (DriveStrip, scene.CRV, False),
+  # the status strip as built: the real driving screen, in the states that change it
+  "real": (RoadView, scene.COROLLA, True),
+  "real-crv": (RoadView, scene.CRV, True),
+  "real-disengaged": (RoadView, scene.DISENGAGED, True),
+  "real-overriding": (RoadView, scene.OVERRIDING, True),
+  "real-crv-steering-only": (RoadView, scene.CRV_STEERING_ONLY, True),
+  "real-alert": (RoadView, scene.ALERT, True),
+  "real-lane-change": (RoadView, scene.LANE_CHANGE, True),
+  "real-navigation": (RoadView, scene.NAVIGATION, True),
+  "real-metric": (RoadView, scene.METRIC, True),
 }

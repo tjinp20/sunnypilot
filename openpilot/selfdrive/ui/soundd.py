@@ -14,6 +14,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
 
+from openpilot.sunnypilot.selfdrive.ui.gentle_sounds import GentleSounds
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
 
 SAMPLE_RATE = 48000
@@ -80,6 +81,7 @@ class Soundd(QuietMode):
     super().__init__()
 
     self.load_sounds()
+    self.gentle = GentleSounds(self.loaded_sounds, SAMPLE_RATE)
 
     self.current_alert = AudibleAlert.none
     self.current_volume = MIN_VOLUME
@@ -114,7 +116,7 @@ class Soundd(QuietMode):
 
     if self.should_play_sound(self.current_alert):
       num_loops = sound_list[self.current_alert][1]
-      sound_data = self.loaded_sounds[self.current_alert]
+      sound_data = self.gentle.pick(self.current_alert, self.loaded_sounds)
       written_frames = 0
 
       current_sound_frame = self.current_sound_frame % len(sound_data)
@@ -195,6 +197,7 @@ class Soundd(QuietMode):
         sm.update(0)
 
         self.load_param()
+        self.gentle.load_param()
 
         # freeze volume during alerts to avoid mic feedback increasing volume
         if sm.updated['soundPressure']:
