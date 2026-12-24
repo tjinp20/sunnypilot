@@ -38,6 +38,10 @@ and uploads is unchanged, see User Data below.
 
 To go back, uninstall again and type the address you wrote down.
 
+### License
+This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+See [LICENSE.md](LICENSE.md) and [LICENSE](LICENSE).
+
 ---
 
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
