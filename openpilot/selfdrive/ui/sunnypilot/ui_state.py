@@ -90,6 +90,7 @@ class UIStateSP:
     self.slow_notes: bool = True
     self.slowdown = Slowdown()
     self.traffic_timer: bool = True
+    self.gap_meter: bool = True
     self.state_lines: bool = True
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
     self.drive_art: bool = True
@@ -287,6 +288,7 @@ class UIStateSP:
     self.sunnylink_enabled = self.params.get_bool("SunnylinkEnabled")
     self.torque_bar = self.params.get_bool("TorqueBar")
     self.traffic_timer = bool(self.params.get("TrafficTimer", return_default=True))
+    self.gap_meter = bool(self.params.get("GapMeter", return_default=True))
     self.enforce_torque_control = self.params.get_bool("EnforceTorqueControl")
     self.custom_torque_params = self.params.get_bool("CustomTorqueParams")
     self.torque_override_enabled = self.params.get_bool("TorqueParamsOverrideEnabled")

@@ -36,7 +36,8 @@ def render(name: str, out: str):
   gui_app.init_window(f"next: {name}", fps=FPS)
   import clips
   import five
-  CLIPS = {**clips.CLIPS, **five.CLIPS}
+  import gap
+  CLIPS = {**clips.CLIPS, **five.CLIPS, **gap.CLIPS}
   for key, value in CLIPS[name].params.items():
     Params().put_bool(key, value, block=True)
   ui_state.update_params()
@@ -59,7 +60,7 @@ def render(name: str, out: str):
       break
     clip.before(moment)
     ui_state.update()
-    ui_state.has_longitudinal_control = False
+    ui_state.has_longitudinal_control = getattr(clip, "own_gas_and_brake", False)
   gui_app.close()
 
 

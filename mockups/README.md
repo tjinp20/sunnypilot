@@ -208,6 +208,20 @@ speed. The clips are in `next/five.py`; add `five` after `names` or `frames` abo
 5. Drive art (`DriveArt`): the drive as one line of light after the recap, turned until it lies flat, with no map under it.
    `route_line.py` keeps the places in memory only, and they are gone once the line is painted.
 
+### Gap meter
+
+`openpilot/sunnypilot/selfdrive/ui/gap_meter.py` decides when, `gap_line.py` in the onroad folder draws it, and
+`next/gap.py` previews it (use `gap` where the clips above use `five`). A thin line behind the car ahead, and the seconds
+next to it only while they are under 1.8. White is comfortable, amber is close: green on this screen says that sunnypilot is
+driving. No sound and no words, so nobody takes it for a warning, and every alert takes it away. The switch is `GapMeter`.
+
+In a recorded highway drive the camera's distance was within about 0.15 seconds of what the car's own dashboard showed, and
+the car's cruise kept about 2.3 seconds. The line was there 71% of the time above 20 mph, the number
+9%. With 2 seconds as the cutoff it would be 19%.
+
+A blind spot light was looked into at the same time and left out. The Corolla has no sensors for it, and the 2023 CR-V does
+not send its own to the plug the comma uses: no bit in 37 minutes of messages followed the cars that were beside it.
+
 ## Gentle sounds
 
 Not a screen either, but you can listen to it. The "soft sounds" switch on the "my car"

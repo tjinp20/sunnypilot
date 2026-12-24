@@ -23,6 +23,7 @@ from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.gap_line import GapLine
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.state_welcome import StateWelcome
 
 if gui_app.sunnypilot_ui():
@@ -202,6 +203,7 @@ class AugmentedRoadView(CameraView):
 
     # status strip: the camera takes the side panel's space, and a strip along the bottom shows what the panel's icons did
     self._status_strip = status_strip.StatusStrip()
+    self._gap_line = GapLine()
     self._state_welcome = StateWelcome()
     self._fade_texture_wide = gui_app.texture("icons_mici/onroad/onroad_fade.png", gui_app.width, gui_app.height, keep_aspect_ratio=False)
 
@@ -277,6 +279,7 @@ class AugmentedRoadView(CameraView):
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
+    self._gap_line.draw(self._model_renderer, self._content_rect, hud_rect, alert_to_render is None)
 
     # Fade out bottom of overlays for looks
     fade_texture = self._fade_texture_wide if show_strip and not show_navigation else self._fade_texture

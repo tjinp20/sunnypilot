@@ -69,6 +69,7 @@ CARD_NAMES = {
   "SpeedLimitSign": "limit-sign",
   "SlowdownNotes": "why-it-slows",
   "TrafficTimer": "traffic-timer",
+  "GapMeter": "gap-meter",
   "DriveRecords": "records",
   "SmoothScore": "smooth-score",
   "DriveArt": "drive-art",

@@ -108,6 +108,7 @@ SEASONS_PARAM = "SeasonScenes"
 LIMIT_SIGN_PARAM = "SpeedLimitSign"
 SLOW_NOTES_PARAM = "SlowdownNotes"
 TRAFFIC_PARAM = "TrafficTimer"
+GAP_PARAM = "GapMeter"
 STATES_PARAM = "StateWelcome"
 ART_PARAM = "DriveArt"
 
@@ -156,6 +157,9 @@ STRIP_SWITCHES = (
   DeviceSwitch(TRAFFIC_PARAM, tr_noop("traffic timer"), tr_noop("stop and go"),
                tr_noop("Counts how long you have been in stop and go traffic on a fast road, in the status strip and in the drive recap. " +
                        "It takes about two minutes until it is sure.")),
+  DeviceSwitch(GAP_PARAM, tr_noop("gap meter"), tr_noop("car ahead"),
+               tr_noop("A thin line behind the car ahead, and how many seconds you are behind it while that is less than 1.8. " +
+                       "It is measured by the camera and can be off by a few tenths. It is not a warning.")),
 )
 STRIP_TITLE = tr_noop("strip extras")
 STRIP_HINT = tr_noop("lights, timer, roads")

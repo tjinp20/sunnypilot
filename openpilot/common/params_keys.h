@@ -322,6 +322,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
     {"DriveRecords", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: keep DriveLog, and show records and the week after a drive
     {"EngageGlow", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: light along the status strip when steering turns on or off
+    {"GapMeter", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: how many seconds you are behind the car ahead
     {"GentleSounds", {PERSISTENT | BACKUP, BOOL, "1"}},  // everyday chimes fade in and play at half level. repeating warnings stay stock
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},

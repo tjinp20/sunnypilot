@@ -5,7 +5,7 @@ Put the rendered clips together into one video with sound, and one sheet of stil
   for c in $(python mockups/next/video.py names); do python mockups/next/render.py $c frames/$c; done
   python mockups/next/video.py frames
 
-Add "five" at the end of both for the clips of the five ideas after those.
+Add "five" at the end of both for the clips of the five ideas after those, or "gap" for the gap meter.
 """
 import os
 import re
@@ -34,6 +34,9 @@ FIVE = ["sign", "why", "welcome", "traffic", "park", "states"]
 FIVE_STILLS = [("sign", 1.0, "1  Speed limit sign"), ("sign", 3.4, "1  Amber when well over"), ("why", 3.0, "2  Slowing for a curve"),
                ("why", 8.0, "2  Slowing for a new limit"), ("welcome", 2.5, "3  Welcome to another state"), ("park", 19.5, "3  A new state"),
                ("traffic", 5.5, "4  Traffic timer"), ("park", 3.0, "4  Traffic in the recap"), ("park", 9.4, "5  Drive art"), ("park", 12.5, "5  Drive art")]
+GAP = ["gapcrv", "gapcorolla"]
+GAP_STILLS = [("gapcrv", 1.0, "Over 1.8 seconds"), ("gapcrv", 4.6, "Under 1.8"), ("gapcrv", 6.4, "Under 1"), ("gapcorolla", 4.6, "Corolla, under 1.8")]
+SETS = {"five": (FIVE, FIVE_STILLS, "five-built"), "gap": (GAP, GAP_STILLS, "gap-meter")}
 LEVEL = 0.30  # a little softer than the engage chime
 
 
@@ -42,8 +45,7 @@ def font(size: int):
 
 
 def main():
-  five_more = sys.argv[-1] == "five"
-  names, stills, title = (FIVE, FIVE_STILLS, "five-built") if five_more else (NAMES, STILLS, "next-eight")
+  names, stills, title = SETS.get(sys.argv[-1], (NAMES, STILLS, "next-eight"))
   if sys.argv[1] == "names":
     print(*names)
     return
@@ -53,7 +55,8 @@ def main():
   os.environ.setdefault("SCALE", "1")
   import clips
   import five
-  all_clips = {**clips.CLIPS, **five.CLIPS}
+  import gap
+  all_clips = {**clips.CLIPS, **five.CLIPS, **gap.CLIPS}
 
   from openpilot.sunnypilot.selfdrive.ui.car_chimes import chime
   from openpilot.sunnypilot.selfdrive.ui.stop_chimes import NOTES
