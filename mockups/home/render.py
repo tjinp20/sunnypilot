@@ -12,6 +12,9 @@ import sys
 WINDOWED = os.getenv("WINDOWED", "0") == "1"
 if not WINDOWED:
   os.environ["OFFSCREEN"] = "1"  # no FPS limit, must be set before gui_app is imported
+# Skips the UI's throwaway 1x1 "measure the monitor" window. Opening a second window right after it
+# crashes inside macOS now and then, and on a Mac the answer is always 1 anyway.
+os.environ.setdefault("SCALE", "1")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
