@@ -4,6 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import datetime
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +12,7 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveGoodbye, alerts_text, show_if_drive_ended, stats, worth_showing
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM, Best, DriveLog, Record, Saved
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 
 # a sample drive: 2.5 miles in 9 minutes, up to 37 mph
@@ -23,6 +25,7 @@ class TestDriveGoodbye(OpenpilotTestCase):
     self.main, self.stack = mock.Mock(), []
     self.stack.append(self.main)
     self.clock = 100.0
+    self.saved = {"LastGPSPositionFused": '{"latitude": 39.74, "longitude": -104.99}'}
     patchers = (
       mock.patch.object(drive_goodbye.gui_app, "get_active_widget", lambda: self.stack[-1]),
       mock.patch.object(drive_goodbye.gui_app, "push_widget", self.stack.append),
@@ -32,7 +35,10 @@ class TestDriveGoodbye(OpenpilotTestCase):
       mock.patch.object(ui_state, "is_body", False),
       mock.patch.object(ui_state, "ignition", False),
       mock.patch.object(ui_state, "CP", SimpleNamespace(carFingerprint="HONDA_CRV_6G", brand="honda", notCar=False)),
-      mock.patch.object(ui_state, "params", mock.Mock(get=lambda key: None)),
+      mock.patch.object(ui_state, "params", mock.Mock(get=lambda key: self.saved.get(key), put=lambda key, value, **kwargs: self.saved.update({key: value}))),
+      mock.patch.object(ui_state, "drive_records", False),
+      mock.patch.object(ui_state, "smooth_score", False),
+      mock.patch.object(drive_goodbye, "system_time_valid", lambda: True),
     )
     for patcher in patchers:
       patcher.start()
@@ -110,3 +116,82 @@ class TestDriveGoodbye(OpenpilotTestCase):
     assert not screen.covers_screen
     self.clock += drive_goodbye.COVER_SECONDS + 0.1
     assert screen.covers_screen
+
+  def turn_on(self, *names: str):
+    for name in names:
+      patcher = mock.patch.object(ui_state, name, True)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+  def test_pages_follow_the_switches(self):
+    for names, pages in (((), 1), (("drive_records",), 2), (("smooth_score",), 3)):
+      self.turn_on(*names)
+      self.end_drive()
+      assert len(self.stack.pop()._pages) == pages
+
+  def test_nothing_is_saved_when_both_are_off(self):
+    self.end_drive()
+    assert PARAM not in self.saved
+
+  def test_saved_with_the_recap_off(self):
+    self.turn_on("drive_records")
+    with mock.patch.object(ui_state, "drive_recap", False):
+      self.end_drive()
+    assert self.stack == [self.main] and DriveLog.load(self.saved[PARAM]).drives == 1
+
+  def test_too_short_to_save(self):
+    self.turn_on("drive_records", "smooth_score")
+    self.end_drive(Drive(duration=60, distance=50))
+    assert PARAM not in self.saved
+
+  def test_the_recap_comes_up_even_if_saving_fails(self):
+    self.turn_on("drive_records", "smooth_score")
+    with mock.patch.object(DriveLog, "load", side_effect=RuntimeError), mock.patch.object(drive_goodbye.cloudlog, "exception") as report:
+      self.end_drive()
+    assert isinstance(self.stack[-1], DriveGoodbye)
+    report.assert_called_once()
+
+  def test_no_places_or_times_are_saved(self):
+    self.turn_on("drive_records", "smooth_score")
+    self.end_drive()
+    log = self.saved[PARAM]
+    assert set(log) == {"days", "bests", "drives"} and set(log["bests"]) <= {str(best) for best in Best}
+    (day, totals), = log["days"].items()
+    assert datetime.date.fromisoformat(day) and len(totals) == 4
+
+  def test_pages_turn_by_themselves_and_the_last_one_stays(self):
+    self.turn_on("drive_records", "smooth_score")
+    self.end_drive()
+    screen, seen = self.stack[-1], []
+    for _ in range(60 * 10):
+      self.clock += 0.1
+      screen._update_state()
+      seen.append(screen._page)
+    assert seen == sorted(seen) and set(seen) == {0, 1, 2} and self.stack[-1] is screen
+    assert seen.index(1) * 0.1 > drive_goodbye.SUNSET_SECONDS + 5
+
+  def test_taps_turn_the_pages_and_the_last_one_closes(self):
+    self.turn_on("drive_records", "smooth_score")
+    self.end_drive()
+    screen = self.stack[-1]
+    for page in (0, 1, 2):
+      self.clock += 1
+      screen._handle_mouse_release(None)
+      assert self.stack[-1] is screen and screen._page == page
+    self.clock += 1
+    screen._handle_mouse_release(None)
+    assert self.stack == [self.main]
+
+  def test_record_texts(self):
+    assert drive_goodbye.record_text(Record(Best.STEERED, 16 * 60), False) == ("Longest steered stretch", "16 min")
+    assert drive_goodbye.record_text(Record(Best.STEERED, 75 * 60), False) == ("Longest steered stretch", "1 h 15 min")
+    assert drive_goodbye.record_text(Record(Best.DISTANCE, 80_467), False) == ("Longest drive", "50.0 miles")
+    assert drive_goodbye.record_text(Record(Best.DISTANCE, 80_467), True) == ("Longest drive", "80.5 km")
+
+  def test_score_texts(self):
+    assert [drive_goodbye.brakes_text(n) for n in (0, 1, 3)] == ["No hard brakes", "1 hard brake", "3 hard brakes"]
+    assert [drive_goodbye.against_best_text(90, before) for before in (None, 80, 90, 91, 95)] == \
+           ["Your first score", "A new best", "Same as your best", "1 point from your best", "5 points from your best"]
+
+  def test_first_drive_has_no_record_to_tell(self):
+    assert Saved().record is None and drive_goodbye.DriveGoodbye(FIRST, "")._saved == Saved()

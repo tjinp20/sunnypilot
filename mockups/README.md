@@ -163,6 +163,32 @@ December day.
     python mockups/ideas/render.py park frames_dir
     python mockups/ideas/render.py chimes
 
+## Eight more ideas, now built
+
+These run in the fork, each with its own switch: "strip extras" and "looks" on the "my car" page. `next/out/next-eight.mp4`
+shows the real screens with sample drives and made up road names. Nothing here changes a warning, steering or driver
+monitoring.
+
+1. Lane change flow (`LaneChangeLight`): light runs along the strip to the side you signal, in the car's color. The strip
+   makes way for every alert except the lane change prompt, and the prompt itself is unchanged. While that prompt shows
+   over the strip, the driver monitoring icon is hidden like the stock screen hides it behind text. Monitoring goes on.
+2. Red light helper: a stop timer in the strip, then a chime and a pulse. One switch for three stock settings that start off:
+   `GreenLightAlert`, `LeadDepartAlert` and `StandstillTimer`. sunnypilot only looks for these while it is not controlling
+   the cruise. See `stop_helper.py` and `stop_chimes.py` in `openpilot/sunnypilot/selfdrive/ui/`.
+3. Night strip (`NightStrip`): dimmer and warmer after sunset. Green stays green, because it says who is steering.
+4. Road name (the stock `RoadNameToggle`, off to start with): takes the place of the words "Steering" and "Honda". Needs the
+   offline map.
+5. Records and the week so far (`DriveRecords`): `drive_log.py` keeps the totals of each day for five weeks and your bests, in
+   one param. No places, times of day or routes. It is not in the driving logs or the backup, and sunnylink cannot read it.
+6. Smoothness score (`SmoothScore`), with a line of the drive that turns orange where the car braked hard.
+7. Your car on the home screen (`CarOnRoad`): `car_pictures.py` paints both cars, in white, and `car_on_road.py` drives them in.
+   A car that is not in the list leaves the road empty.
+8. More seasons (`SeasonScenes`): `openpilot/system/ui/sunnypilot/widgets/seasons.py` for the loading screen, and for the
+   screensaver when it suits the night. The moon there and on the home screen is the real one.
+
+    for c in $(python mockups/next/video.py names); do python mockups/next/render.py $c frames/$c; done
+    python mockups/next/video.py frames
+
 ## Gentle sounds
 
 Not a screen either, but you can listen to it. The "soft sounds" switch on the "my car"

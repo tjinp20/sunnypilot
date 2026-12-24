@@ -9,8 +9,13 @@ Light on the edge of the comma four's status strip.
 When openpilot starts steering a light runs along the strip, and when it stops the edge fades out in white. In a car with
 its own look the edge also keeps that car's color. The strip's icons still say who is in control: green, white or dim.
 
-The strip gives way to the stock screen while an alert shows, and this goes with it.
+While you signal, the light runs from the middle to that side, at about the pace of the blinker. When sunnypilot notices
+that the light turned green or the car ahead left, the edge pulses twice.
+
+The strip gives way to the stock screen while an alert shows, and this goes with it. Only the lane change prompt keeps it.
 """
+import math
+
 import numpy as np
 import raylib_nb as rl
 
@@ -24,6 +29,9 @@ SWEEP_SECONDS = 0.75
 AFTERGLOW, AFTERGLOW_START, AFTERGLOW_SECONDS = 0.55, 0.45, 0.9
 FADE, FADE_SECONDS = 0.5, 0.9
 STALE_SECONDS = 0.5  # not drawn for this long, for example behind an alert: what changed meanwhile is old news
+
+FLOW_PERIOD, FLOW_RUN = 0.86, 0.66  # seconds from one run to the side to the next, and how long each takes
+PULSE_PERIOD, PULSES = 0.62, 2
 
 BAND = 62  # how wide the light that runs along is
 BAND_REACH = 150  # it is gone this far from its middle
@@ -57,6 +65,34 @@ class SteeringLight:
       return tint, max(strength, after), sweep
     fade = 1 - smooth(since / FADE_SECONDS)
     return mix(tint, WHITE, fade) if accent else WHITE, max(strength, FADE * fade), None
+
+
+def pulse(age: float) -> float:
+  """How bright the edge is this many seconds after a notice, 0 to 1."""
+  if not 0 <= age < PULSES * PULSE_PERIOD:
+    return 0.0
+  return math.sin(math.pi * (age % PULSE_PERIOD) / PULSE_PERIOD) ** 2
+
+
+class SignalLight:
+  """Which way the light runs: the side you signal, and the side you are moving to until the lane change is over."""
+
+  def __init__(self):
+    self.side = 0  # -1 to the left, 1 to the right
+    self._since = 0.0
+
+  def update(self, now: float, left: bool, right: bool, changing_lanes: bool) -> None:
+    if left != right:
+      side = 1 if right else -1
+    else:
+      side = self.side if changing_lanes and not left else 0  # both at once are the hazard lights
+    if side != self.side:
+      self.side, self._since = side, now
+
+  def progress(self, now: float) -> float | None:
+    """How far to the side the light is, 0 to 1. None between two runs."""
+    along = ((now - self._since) % FLOW_PERIOD) / FLOW_RUN
+    return along if self.side and along < 1 else None
 
 
 class EdgeLight:
@@ -101,3 +137,23 @@ class EdgeLight:
     rgb = np.array(tint, dtype=np.float32) * (1 - white) + 255 * white
     alpha = 255 * np.clip((rim + self._halo[:, part]) * band, 0, 1)
     return left, np.ascontiguousarray(np.dstack([rgb, alpha]).astype(np.uint8))
+
+  def draw_flow(self, x: float, y: float, tint: RGB, side: int, progress: float, strength: float = 1.0) -> None:
+    """The light on its way from the middle to one side."""
+    left, pixels = self.flow_pixels(tint, side, progress, strength)
+    rl.update_texture(self._band, pixels)
+    for _ in range(2):  # twice, for a light that also shows on a bright road
+      rl.draw_texture_ex(self._band, rl.Vector2(x - MARGIN + left, y - MARGIN), 0.0, 1.0, rl.WHITE)
+
+  def flow_pixels(self, tint: RGB, side: int, progress: float, strength: float = 1.0) -> tuple[int, np.ndarray]:
+    left, pixels = self.band_pixels(tint, 0.5 + side * (0.62 * smooth(progress) - 0.04))
+    this_side = np.clip(1 + side * (self._x[left:left + self._band_w] - self.width / 2) / 70, 0, 1)  # nothing on the other one
+    comes_and_goes = smooth(progress / 0.25) * (1 - smooth((progress - 0.8) / 0.2))
+    pixels[..., 3] = (pixels[..., 3] * this_side * comes_and_goes * strength).astype(np.uint8)
+    return left, pixels
+
+  def draw_pulse(self, x: float, y: float, tint: RGB, strength: float) -> None:
+    """A wider halo around the strip, which also shows from the corner of your eye."""
+    for grow in (3, 6, 9):
+      halo = rl.Rectangle(x - grow, y - grow, self.width + 2 * grow, self.height + 2 * grow)
+      rl.draw_rectangle_rounded_lines_ex(halo, 1.0, 24, 3, color(tint, 0.34 * strength * (1 - grow / 12)))

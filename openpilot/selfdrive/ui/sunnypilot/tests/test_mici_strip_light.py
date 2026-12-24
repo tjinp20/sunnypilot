@@ -11,7 +11,7 @@ import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip, strip_light
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import ACCENT_STRENGTH, GREEN, MARGIN, WHITE, EdgeLight, SteeringLight
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import ACCENT_STRENGTH, GREEN, MARGIN, WHITE, EdgeLight, SignalLight, SteeringLight, pulse
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.sunnypilot.selfdrive.ui.car_looks import CAR_LOOKS, car_look
 
@@ -78,7 +78,55 @@ class TestSteeringLight(OpenpilotTestCase):
     assert all(strength == 0 for _, strength, _ in self.run_for(2, False))
 
 
+class TestSignalLight(OpenpilotTestCase):
+  def test_follows_the_blinker(self):
+    light = SignalLight()
+    for left, right, side in ((False, False, 0), (True, False, -1), (False, True, 1), (True, True, 0)):  # both are the hazard lights
+      light.update(1.0, left, right, False)
+      assert light.side == side
+
+  def test_stays_until_the_lane_change_is_over(self):
+    light = SignalLight()
+    light.update(1.0, True, False, False)
+    light.update(2.0, True, False, True)
+    light.update(3.0, False, False, True)  # the blinker went off by itself
+    assert light.side == -1
+    light.update(4.0, False, False, False)
+    assert light.side == 0
+    light.update(5.0, False, False, True)  # no blinker, no side
+    assert light.side == 0
+
+  def test_runs_over_and_over(self):
+    light = SignalLight()
+    assert light.progress(1.0) is None
+    light.update(10.0, False, True, False)
+    runs = [light.progress(10 + i / 100) for i in range(400)]
+    starts = [i for i in range(1, 400) if runs[i] is not None and runs[i - 1] is None]
+    assert len(starts) == 4 and runs[0] == 0
+    assert all(run is None or 0 <= run < 1 for run in runs)
+
+  def test_two_pulses(self):
+    ages = np.arange(-0.5, 5, 0.01)
+    levels = np.array([pulse(age) for age in ages])
+    assert levels.max() > 0.99 and levels[ages < 0].max() == 0 and levels[ages > 1.3].max() == 0
+    assert ((levels[1:-1] > levels[:-2]) & (levels[1:-1] > levels[2:])).sum() == 2
+
+
 class TestEdgeLight(OpenpilotTestCase):
+  def test_signal_light_only_on_the_side_you_signal(self):
+    with mock.patch.object(strip_light.rl, "load_texture_from_image"), mock.patch.object(strip_light.rl, "update_texture"):
+      edge = EdgeLight(524, 54)
+    for side in (-1, 1):
+      middles = []
+      for progress in np.linspace(0.1, 0.9, 9):
+        left, pixels = edge.flow_pixels(BLUE, side, progress)
+        light = np.zeros(edge.w)
+        light[left:left + pixels.shape[1]] = pixels[..., 3].sum(axis=0)
+        wrong = light[edge.w // 2 + 72:] if side < 0 else light[:edge.w // 2 - 72]
+        assert wrong.max(initial=0) == 0
+        middles.append(side * float(light.argmax()))
+      assert middles == sorted(middles)
+
   def test_the_running_light_stays_on_the_strip(self):
     with mock.patch.object(strip_light.rl, "load_texture_from_image"), mock.patch.object(strip_light.rl, "update_texture"):
       for width in (524, 262, 100):  # full, next to the navigation panel, and narrower than the light itself

@@ -23,5 +23,9 @@ BLOCKED_PARAMS = {
 }
 
 
+# never leaves the device, not even for its owner: what the drive recap remembers about your drives
+LOCAL_PARAMS = {"DriveLog"}
+
+
 def is_local_param(key: str) -> bool:
-  return key.startswith("SunnylinkLocal")
+  return key.startswith("SunnylinkLocal") or key in LOCAL_PARAMS

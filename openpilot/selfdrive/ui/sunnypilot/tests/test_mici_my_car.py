@@ -135,7 +135,7 @@ class TestMyCarPage(OpenpilotTestCase):
   def test_look_switches(self):
     self.open_page(CRV)
     params = [switch.param for switch in my_car.LOOK_SWITCHES]
-    assert params == ["EngageGlow", "CarLooks", "DriveRecap", "ScreenSaverEnabled"]
+    assert params == ["EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled"]
     toggles: Any = {param: FakeToggle() for param in params}
     my_car.sync_device_toggles(toggles)
     assert all(toggle.checked for toggle in toggles.values())  # on unless turned off
@@ -146,6 +146,32 @@ class TestMyCarPage(OpenpilotTestCase):
       assert all(toggles[other].checked for other in params if other != param)
       my_car.set_device_switch(param, True)
       my_car.sync_device_toggles(toggles)
+
+  def test_strip_switches(self):
+    self.open_page(CRV)
+    toggles: Any = {switch.param: FakeToggle() for switch in my_car.STRIP_SWITCHES}
+    my_car.sync_device_toggles(toggles)
+    # the stock settings behind the last two start off, and stay off until someone turns them on here
+    assert {param: toggle.checked for param, toggle in toggles.items()} == \
+           {"LaneChangeLight": True, "GreenLightAlert": False, "NightStrip": True, "RoadNameToggle": False}
+
+  def test_red_light_switch_is_three_settings(self):
+    self.open_page(CRV)
+    toggles: Any = {my_car.RED_LIGHT_PARAM: FakeToggle()}
+    settings = ("GreenLightAlert", "LeadDepartAlert", "StandstillTimer")
+    for state in (True, False, True):
+      my_car.set_device_switch(my_car.RED_LIGHT_PARAM, state)
+      my_car.sync_device_toggles(toggles)
+      assert toggles[my_car.RED_LIGHT_PARAM].checked == state
+      assert [self.params.get_bool(key) for key in settings] == [state] * 3
+    self.params.put_bool("LeadDepartAlert", False, block=True)  # one of them turned off somewhere else
+    my_car.sync_device_toggles(toggles)
+    assert not toggles[my_car.RED_LIGHT_PARAM].checked
+
+  def test_no_switch_touches_a_setting_of_the_car(self):
+    looks = {key for keys in my_car.SWITCH_PARAMS.values() for key in keys}
+    assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
+                     "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched

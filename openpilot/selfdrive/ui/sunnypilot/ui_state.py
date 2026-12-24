@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import datetime
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -13,17 +14,22 @@ from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
+from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
+from openpilot.sunnypilot.selfdrive.ui.sky import darkness, last_position
+from openpilot.sunnypilot.selfdrive.ui.stop_helper import StopHelper
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import make_screen_saver
 
+GearShifter = car.CarState.GearShifter
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 
 ONROAD_BRIGHTNESS_TIMER_PAUSED = -1
+SKY_PERIOD = 20.0  # seconds between looks at where the sun is
 
 
 class OnroadTimerStatus(Enum):
@@ -63,6 +69,15 @@ class UIStateSP:
     self.drive_recap: bool = True
     self.engage_glow: bool = True
     self.car_looks: bool = True
+    self.lane_change_light: bool = True
+    self.night_strip: bool = True
+    self.darkness: float = 0.0  # 0 by day, 1 at night
+    self._sky_time: float = float("-inf")
+    self.stop_helper = StopHelper()
+    self.car_on_road: bool = True
+    self.drive_records: bool = True
+    self.season_scenes: bool = True
+    self.smooth_score: bool = True
 
     self.active_bundle = None
     self.model_runner_tinygrad: bool = False
@@ -98,11 +113,25 @@ class UIStateSP:
   def _track_drive(self) -> None:
     live = self.started and self.received_since_started("carState")
     car_state, selfdrive_state = self.sm["carState"], self.sm["selfdriveState"]
+    now, alert_type = time.monotonic(), selfdrive_state.alertType if live else ""
     # some cars do not report the speed on their dashboard
-    self.drive_tracker.update(time.monotonic(), self.ignition, self.started,
+    self.drive_tracker.update(now, self.ignition, self.started,
                               speed=car_state.vEgo if live else 0.0, shown_speed=(car_state.vEgoCluster or car_state.vEgo) if live else 0.0,
                               steering=live and self.lateral_active(self),
-                              alert_type=selfdrive_state.alertType if live else "", alert_status=selfdrive_state.alertStatus.raw if live else 0)
+                              alert_type=alert_type, alert_status=selfdrive_state.alertStatus.raw if live else 0,
+                              accel=car_state.aEgo if live else 0.0)
+
+    # nobody counts the seconds in park, or while the cruise control holds the car
+    waiting = live and car_state.standstill and car_state.gearShifter != GearShifter.park and not car_state.cruiseState.enabled
+    self.stop_helper.update(now, waiting, alert_type, car_ahead=self.sm["radarState"].leadOne.present)
+
+  def _update_sky(self) -> None:
+    now = time.monotonic()
+    if now - self._sky_time < SKY_PERIOD:
+      return
+    self._sky_time = now
+    self.darkness = darkness(datetime.datetime.now(datetime.UTC) if system_time_valid() else None,
+                             last_position(self.params.get("LastGPSPositionFused")))
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):
@@ -171,15 +200,21 @@ class UIStateSP:
     self.chevron_metrics = self.params.get("ChevronInfo")
     self.custom_interactive_timeout = self.params.get("InteractivityTimeout", return_default=True)
     self.car_looks = bool(self.params.get("CarLooks", return_default=True))
+    self.car_on_road = bool(self.params.get("CarOnRoad", return_default=True))
     self.developer_ui = self.params.get("DevUIInfo")
     self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
+    self.drive_records = bool(self.params.get("DriveRecords", return_default=True))
     self.engage_glow = bool(self.params.get("EngageGlow", return_default=True))
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")
+    self.lane_change_light = bool(self.params.get("LaneChangeLight", return_default=True))
+    self.night_strip = bool(self.params.get("NightStrip", return_default=True))
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)
     self.rainbow_path = self.params.get_bool("RainbowMode")
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
+    self.season_scenes = bool(self.params.get("SeasonScenes", return_default=True))
+    self.smooth_score = bool(self.params.get("SmoothScore", return_default=True))
     self.speed_limit_mode = self.params.get("SpeedLimitMode", return_default=True)
     self.standstill_timer = self.params.get_bool("StandstillTimer")
     self.status_strip = bool(self.params.get("StatusStrip", return_default=True))
@@ -195,6 +230,7 @@ class UIStateSP:
     self.boot_offroad_mode = self.params.get("DeviceBootMode", return_default=True)
     self.always_offroad = self.params.get_bool("OffroadMode")
     self.screensaver_enabled = self.params.get_bool("ScreenSaverEnabled")
+    self._update_sky()
 
     if not self._sp_initialized:
       self._sp_initialized = True

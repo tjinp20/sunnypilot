@@ -302,6 +302,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BluetoothEnabled", {PERSISTENT, BOOL, "0"}},
     {"Brightness", {PERSISTENT | BACKUP, INT, "0"}},
     {"CarList", {PERSISTENT, JSON}},
+    {"CarOnRoad", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: your car on the road behind the home screen
     {"CarLooks", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a color on the status strip and an engage chime for each known car
     {"CarParamsSP", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BYTES}},
     {"CarParamsSPCache", {CLEAR_ON_MANAGER_START, BYTES}},
@@ -314,9 +315,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CustomAccShortPressIncrement", {PERSISTENT | BACKUP, INT, "1"}},
     {"DeviceBootMode", {PERSISTENT | BACKUP, INT, "0"}},
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
+    {"DriveLog", {PERSISTENT | DONT_LOG, JSON}},  // comma four: daily totals and bests for the drive recap. No places, and it never leaves the device
     {"DriveRecap", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the sunset and the recap of the drive when you park
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
+    {"DriveRecords", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: keep DriveLog, and show records and the week after a drive
     {"EngageGlow", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: light along the status strip when steering turns on or off
     {"GentleSounds", {PERSISTENT | BACKUP, BOOL, "1"}},  // everyday chimes fade in and play at half level. repeating warnings stay stock
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -331,6 +334,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneCenteringPauseOnSignal", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"LaneCenterOffset", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"LastGPSPositionFused", {PERSISTENT, STRING}},
+    {"LaneChangeLight", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: light along the status strip to the side you signal
     {"LeadDepartAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"MaxTimeOffroad", {PERSISTENT | BACKUP, INT, "1800"}},
     {"ModelRunnerTypeCache", {CLEAR_ON_ONROAD_TRANSITION, INT}},
@@ -351,6 +355,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ScreenSaverTimeout", {PERSISTENT | BACKUP, INT, "300"}},
     {"ShowAdvancedControls", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ShowTurnSignals", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"NightStrip", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a dimmer, warmer status strip after sunset
+    {"SeasonScenes", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: seasons on the loading screen and screensaver, and the real moon
+    {"SmoothScore", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: how gentle the braking and pulling away were, after a drive
     {"StandstillTimer", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"StatusStrip", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four driving screen: status strip instead of the side panel
     {"TrueVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},

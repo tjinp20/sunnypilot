@@ -9,7 +9,7 @@ car the device last drove, and says in plain words whether anything needs a look
   grey   no car detected yet
 
 Behind it is an empty road under the sky as it is outside right now, from the height of the sun
-where the device last was.
+where the device last was, with tonight's moon. If there is a picture of your car, it pulls up on that road.
 
 The status icons, the alerts pill, the taps and the wake animation are the stock ones.
 The version and branch are still under settings, software.
@@ -18,8 +18,6 @@ The device keeps no time zone, so the time of day is worked out from its last GP
 Without a position, or before the clock is set, it says "Welcome back" under an evening sky.
 """
 import datetime
-import json
-import math
 from enum import Enum
 
 import numpy as np
@@ -27,9 +25,10 @@ import raylib_nb as rl
 
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.home import WAKE_TITLE, WAKE_VERSION
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import car_on_road, my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_hour, moon_phase, sun_height
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr, trn, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -92,16 +91,6 @@ DOT_COLORS = {
 }
 
 
-def local_hour(now_utc: datetime.datetime, longitude: float | None) -> float | None:
-  """
-  The hour of the day where the device is, from the nominal time zone of its longitude.
-  Daylight saving and zone borders can put this an hour off, which a greeting can live with.
-  """
-  if longitude is None or not -180.0 <= longitude <= 180.0:
-    return None
-  return (now_utc.hour + now_utc.minute / 60 + round(longitude / 15)) % 24
-
-
 def greeting(hour: float | None) -> str:
   if hour is None:
     return WELCOME_BACK
@@ -112,18 +101,6 @@ def greeting(hour: float | None) -> str:
   return GOOD_EVENING
 
 
-def sun_height(now_utc: datetime.datetime, latitude: float, longitude: float) -> tuple[float, bool]:
-  """How many degrees the sun is above the horizon, and whether it is still climbing. Good to about a degree."""
-  day = now_utc.timetuple().tm_yday
-  tilt = math.radians(-23.44 * math.cos(2 * math.pi * (day + 10) / 365))
-  b = 2 * math.pi * (day - 81) / 364
-  clock_error = (9.87 * math.sin(2 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)) / 60  # hours the sun runs ahead of the clock
-  solar_hour = (now_utc.hour + now_utc.minute / 60 + longitude / 15 + clock_error) % 24
-  angle, lat = math.radians(15 * (solar_hour - 12)), math.radians(latitude)
-  height = math.asin(math.sin(lat) * math.sin(tilt) + math.cos(lat) * math.cos(tilt) * math.cos(angle))
-  return math.degrees(height), solar_hour < 12
-
-
 def sky_look(now_utc: datetime.datetime | None, position: tuple[float, float] | None) -> Look:
   """The sky outside right now. An evening sky when the time or the place is not known."""
   if now_utc is None or position is None:
@@ -131,20 +108,6 @@ def sky_look(now_utc: datetime.datetime | None, position: tuple[float, float] | 
   height, climbing = sun_height(now_utc, *position)
   heights, hours = zip(*(MORNING_SUN if climbing else EVENING_SUN), strict=True)
   return look_at(float(np.interp(height, heights, hours)))
-
-
-def last_position(position: str | None) -> tuple[float, float] | None:
-  """Latitude and longitude from the LastGPSPositionFused param, None when there is no usable position."""
-  try:
-    data = json.loads(position) if position else None
-    latitude, longitude = float(data["latitude"]), float(data["longitude"])
-  except (TypeError, ValueError, KeyError):
-    return None
-  if latitude == 0.0 and longitude == 0.0:  # never had a fix
-    return None
-  if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
-    return None
-  return latitude, longitude
 
 
 def readiness(alert_count: int, car_known: bool, always_offroad: bool) -> Readiness:
@@ -183,8 +146,11 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     self._font_car = gui_app.font(FontWeight.ROMAN)
     self._font_chip = gui_app.font(FontWeight.MEDIUM)
 
-    self._scene = RoadScene(gui_app.width, gui_app.height, ROAD_CENTER, ROAD_HALF_WIDTH)
+    self._empty_road = RoadScene(gui_app.width, gui_app.height, ROAD_CENTER, ROAD_HALF_WIDTH)
+    self._car_road = RoadScene(gui_app.width, gui_app.height, car_on_road.ROAD_CENTER, car_on_road.ROAD_HALF_WIDTH)
+    self._car_picture = car_on_road.CarOnRoad()
     self._look = DUSK
+    self._moon_phase: float | None = None
     self._footer: rl.Texture | None = None  # the scene behind the status icons, while they fade in
 
     self._platforms = rules.load_platforms()
@@ -210,6 +176,7 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     position = last_position(params.get("LastGPSPositionFused"))
     self._greeting = tr(greeting(local_hour(now, position[1]) if now and position else None))
     self._look = sky_look(now, position)
+    self._moon_phase = moon_phase(now) if now and ui_state.season_scenes else None
 
     CP = ui_state.CP
     self._car_known = rules.car_known(CP)
@@ -217,6 +184,11 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
       self._car = rules.car_name(CP.carFingerprint, CP.brand, self._platforms, params.get("CarPlatformBundle"))
     else:
       self._car = tr(NO_CAR)
+    self._car_picture.set_car(CP.carFingerprint if self._car_known and ui_state.car_on_road else "")
+
+  def play_wake_animation(self):
+    super().play_wake_animation()
+    self._car_picture.arrive()
 
   def _alert_count(self) -> int:
     return self._alert_count_callback() if self._alert_count_callback else 0
@@ -254,7 +226,9 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     # home slides sideways when the driving screen comes in, and the scene slides with it
     rl.rl_push_matrix()
     rl.rl_translatef(r.x, r.y, 0)
-    self._scene.draw(self._look, rl.get_time(), ROAD_TRAVEL, moon=True)
+    scene = self._car_road if self._car_picture.shown else self._empty_road
+    scene.draw(self._look, rl.get_time(), ROAD_TRAVEL, moon=True, phase=self._moon_phase)
+    self._car_picture.draw(scene, self._look, rl.get_time())
     rl.draw_rectangle_gradient_h(0, 0, int(r.width * SHADE_WIDTH), int(r.height), SHADE, rl.BLANK)
     rl.rl_pop_matrix()
 

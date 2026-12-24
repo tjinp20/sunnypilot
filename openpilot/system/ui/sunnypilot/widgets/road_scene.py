@@ -66,6 +66,21 @@ def fill(points: list[rl.Vector2], tint: rl.Color) -> None:
   rl.draw_triangle_fan(points if area < 0 else points[::-1], len(points), tint)
 
 
+def ellipse(x: float, y: float, rx: float, ry: float, tint: rl.Color, turn: float = 0.0, steps: int = 20) -> None:
+  c, s = math.cos(turn), math.sin(turn)
+  points = []
+  for i in range(steps):
+    a = -2 * math.pi * i / steps  # this way round is the one raylib fills
+    px, py = rx * math.cos(a), ry * math.sin(a)
+    points.append(rl.Vector2(x + px * c - py * s, y + px * s + py * c))
+  rl.draw_triangle_fan(points, len(points), tint)
+
+
+def disc(x: float, y: float, radius: float, tint: rl.Color) -> None:
+  """A circle with only as many corners as its size needs. raylib gives even the smallest one 36."""
+  rl.draw_ring(rl.Vector2(x, y), 0, radius, 0, 360, max(6, min(20, int(5 + radius * 0.7))), tint)
+
+
 def star_field(w: float, h: float, count: int) -> list[Star]:
   rng = random.Random(4)
   return [(rl.Vector2(rng.random() * w, rng.random() * 0.5 * h), 0.8 + rng.random() * 0.8, rng.random() * 6.28) for _ in range(count)]
@@ -166,6 +181,7 @@ class RoadScene:
     self._stars = star_field(w, h, self.STARS)
     self._hills = hill_strips(w, h, self.cx)
     self._moon = self._crescent(w * 0.905, h * 0.19, radius=17, lean=-0.45)
+    self._real_moon: tuple[float, list[rl.Vector2]] | None = None  # the phase, and the lit part of the moon at it
 
   @staticmethod
   def _crescent(x: float, y: float, radius: float, lean: float) -> list[rl.Vector2]:
@@ -177,13 +193,40 @@ class RoadScene:
         points.append(rl.Vector2(x + px * math.cos(lean) - py * math.sin(lean), y + px * math.sin(lean) + py * math.cos(lean)))
     return points
 
-  def draw(self, look: Look, t: float, travel: float, moon: bool = False) -> None:
-    """t runs the twinkling. travel is how far down the road you are: hold it still and the road stands still."""
-    self._draw_sky(look, t, moon)
+  @staticmethod
+  def lit_part(x: float, y: float, radius: float, phase: float) -> list[rl.Vector2]:
+    """The part of the moon the sun shines on, as seen from the northern half of the world."""
+    strip = []
+    for i in range(31):
+      a = math.pi * (i / 30 - 0.5)
+      rim = radius * math.cos(a)
+      shadow = rim * math.cos(2 * math.pi * phase)
+      right, left = (rim, shadow) if phase < 0.5 else (-shadow, -rim)
+      strip += [rl.Vector2(x + right, y + radius * math.sin(a)), rl.Vector2(x + left, y + radius * math.sin(a))]
+    return strip
+
+  def draw(self, look: Look, t: float, travel: float, moon: bool = False, phase: float | None = None) -> None:
+    """t runs the twinkling. travel is how far down the road you are: hold it still and the road stands still.
+    phase is the one of tonight's moon, 0 to 1 from new to new. Without it the moon is always the same crescent."""
+    self._draw_sky(look, t, moon, phase)
     self._draw_road(look, travel)
 
-  def _draw_sky(self, look: Look, t: float, moon: bool) -> None:
-    w, h, horizon = self.w, self.h, self.h * HORIZON
+  def _draw_moon(self, strength: float, phase: float | None) -> None:
+    center = rl.Vector2(self.w * 0.905, self.h * 0.19)
+    if phase is None:
+      rl.draw_circle_gradient(center, 70, color(MOONLIGHT, 0.22 * strength), color(MOONLIGHT, 0))
+      rl.draw_triangle_strip(self._moon, len(self._moon), color(MOON, strength))
+      return
+    if self._real_moon is None or abs(self._real_moon[0] - phase) > 0.002:
+      self._real_moon = phase, self.lit_part(center.x, center.y, 17, phase)
+    lit = 0.5 - 0.5 * math.cos(2 * math.pi * phase)
+    rl.draw_circle_gradient(center, 70, color(MOONLIGHT, (0.08 + 0.20 * lit) * strength), color(MOONLIGHT, 0))
+    rl.draw_circle_v(center, 17, color((26, 28, 50), strength))
+    if lit > 0.004:
+      rl.draw_triangle_strip(self._real_moon[1], len(self._real_moon[1]), color(MOON, strength))
+
+  def _draw_sky(self, look: Look, t: float, moon: bool, phase: float | None) -> None:
+    w, horizon = self.w, self.h * HORIZON
     middle, split = mix(look.top, look.low, 0.42), int(horizon * 0.6)
     rl.draw_rectangle_gradient_v(0, 0, int(w), split, color(look.top), color(middle))
     rl.draw_rectangle_gradient_v(0, split, int(w), int(horizon) - split + 1, color(middle), color(look.low))
@@ -191,8 +234,7 @@ class RoadScene:
       draw_stars(self._stars, t, look.stars)
       moonlight = smooth((look.stars - 0.5) / 0.4) if moon else 0.0  # out once it is properly dark
       if moonlight > 0:
-        rl.draw_circle_gradient(rl.Vector2(w * 0.905, h * 0.19), 70, color(MOONLIGHT, 0.22 * moonlight), color(MOONLIGHT, 0))
-        rl.draw_triangle_strip(self._moon, len(self._moon), color(MOON, moonlight))
+        self._draw_moon(moonlight, phase)
 
     if look.height > -0.45:
       sun = rl.Vector2(self.cx, horizon + SUN_RADIUS * (0.9 - look.height * 1.75))

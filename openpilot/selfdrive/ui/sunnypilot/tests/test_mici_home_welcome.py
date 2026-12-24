@@ -8,6 +8,7 @@ See the LICENSE.md file in the root directory for more details.
 import datetime
 import itertools
 import json
+from types import SimpleNamespace
 from unittest import mock
 
 import raylib_nb as rl
@@ -119,6 +120,29 @@ class TestMiciHomeWelcome(OpenpilotTestCase):
     assert home_welcome.readiness_text(Readiness.ALWAYS_OFFROAD, 0) == "Always offroad is on"
     assert home_welcome.readiness_text(Readiness.NO_CAR, 0) == "Start your car to set up"
     assert set(home_welcome.DOT_COLORS) == set(Readiness)
+
+  def _refreshed(self, car: str = "HONDA_CRV_6G", car_on_road: bool = True, season_scenes: bool = True, clock: bool = True):
+    """What the home screen makes of the car, the clock and the switches."""
+    home = object.__new__(MiciHomeWelcome)
+    home._platforms, home._car_picture = {}, mock.Mock()
+    CP = SimpleNamespace(carFingerprint=car, brand="honda", notCar=False) if car else None
+    params = {"LastGPSPositionFused": json.dumps({"latitude": 39.74, "longitude": -104.99})}
+    with mock.patch.object(ui_state, "CP", CP), mock.patch.object(ui_state, "params", mock.Mock(get=params.get)), \
+         mock.patch.object(ui_state, "car_on_road", car_on_road), mock.patch.object(ui_state, "season_scenes", season_scenes), \
+         mock.patch.object(home_welcome, "system_time_valid", return_value=clock):
+      home._refresh()
+    return home
+
+  def test_the_detected_car_is_on_the_road(self):
+    for car, on, expected in (("HONDA_CRV_6G", True, "HONDA_CRV_6G"), ("HONDA_CRV_6G", False, ""), ("", True, "")):
+      with self.subTest(car=car, on=on):
+        self._refreshed(car, car_on_road=on)._car_picture.set_car.assert_called_once_with(expected)
+
+  def test_the_moon_is_the_real_one(self):
+    phase = self._refreshed()._moon_phase
+    assert phase is not None and 0 <= phase < 1
+    assert self._refreshed(season_scenes=False)._moon_phase is None
+    assert self._refreshed(clock=False)._moon_phase is None
 
   def _home(self, alert_count: int):
     home = object.__new__(MiciHomeWelcome)

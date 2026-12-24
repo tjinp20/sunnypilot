@@ -62,10 +62,19 @@ CARD_NAMES = {
   "CarLooks": "car-looks",
   "DriveRecap": "drive-recap",
   "ScreenSaverEnabled": "night-road",
+  "LaneChangeLight": "lane-change-light",
+  "GreenLightAlert": "red-light-helper",
+  "NightStrip": "night-strip",
+  "RoadNameToggle": "road-name",
+  "DriveRecords": "records",
+  "SmoothScore": "smooth-score",
+  "CarOnRoad": "your-car",
+  "SeasonScenes": "seasons",
   # the cards that open a sub-page, by group
   "mads": "mads-options",
   "lane_change": "lane-change",
   "cruise_steps": "cruise-steps",
+  "strip": "strip-extras",
   "looks": "looks",
   # the cards on the sub-pages
   "MadsSteeringMode": "when-braking",
@@ -94,7 +103,7 @@ class Scene:
   action: str = "cards"
   keys: tuple[str, ...] = ()
   caption: str = ""
-  group: str = ""                      # a sub-page of the page: mads, lane_change, cruise_steps or looks
+  group: str = ""                      # a sub-page of the page: mads, lane_change, cruise_steps, strip or looks
 
 
 # "driving" has to stay last: once the UI has seen the car on, it keeps that state
@@ -125,6 +134,7 @@ SCENES = {
                                        keys=("AutoLaneChangeBsmDelay",), caption="a Corolla that reports blind spots gets blind spot wait"),
   "crv-icbm-cruise-steps": Scene(CRV, {"IntelligentCruiseButtonManagement": True, "CustomAccIncrementsEnabled": True},
                                  group="cruise_steps", caption="CR-V with icbm on: cruise steps"),
+  "strip-extras": Scene(CRV, group="strip", caption="a tap on strip extras, the same on every car"),
   "looks": Scene(CRV, group="looks", caption="a tap on looks, the same on every car"),
   "mads-off": Scene(CRV, {"Mads": False}, keys=("Mads", "mads"), caption="mads off: its options wait"),
   "corolla-driving": Scene(COROLLA, driving=True, caption="Corolla, car on and engaged"),
@@ -268,6 +278,8 @@ def main():
           return group.value
       if card is page._looks_card:
         return "looks"
+      if card is page._strip_card:
+        return "strip"
       return getattr(card, "key", "")
 
     def group_script(name: str, scene: Scene, page):
@@ -335,11 +347,12 @@ def main():
           yield SETTLE_FRAMES
           print(f"{name}: offers {[(o.key, o.lock.value) for o in page._offers.values()]}", flush=True)
 
-          if scene.group == "looks":
-            page._looks_card._click_callback()
+          if scene.group in ("strip", "looks"):
+            card, sub = (page._looks_card, page._looks_page) if scene.group == "looks" else (page._strip_card, page._strip_page)
+            card._click_callback()
             yield SETTLE_FRAMES
-            for i, (key, card) in enumerate(page._looks_page._toggles.items()):
-              show_card(page._looks_page._scroller, card)
+            for i, (key, card) in enumerate(sub._toggles.items()):
+              show_card(sub._scroller, card)
               yield SCROLL_FRAMES
               snap(name, f"{i + 1}-{CARD_NAMES[key]}")
           elif scene.group:

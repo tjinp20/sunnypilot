@@ -246,8 +246,9 @@ class AugmentedRoadView(CameraView):
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
-    # like navigation, the status strip gives way to the stock screen while an alert shows, so alerts look as they always have
-    show_strip = status_strip.enabled() and alert_to_render is None
+    # like navigation, the status strip gives way to the stock screen while an alert shows, so alerts look as they always have.
+    # only the lane change prompt keeps it, for the light that runs to the side you signal
+    show_strip = status_strip.enabled() and (alert_to_render is None or status_strip.stays_under(alert_to_render))
 
     # Create inner content area with border padding. Without navigation or the status strip, the black side panel is on the left
     side_panel = 0 if show_navigation or show_strip else SIDE_PANEL_WIDTH
@@ -306,6 +307,7 @@ class AugmentedRoadView(CameraView):
       hud = self._hud_renderer
       set_speed = hud.set_speed * (1.0 if ui_state.is_metric else KM_TO_MILE) if hud.is_cruise_set else None
       self._status_strip.set_readout(hud.speed, set_speed)
+      self._status_strip.set_changing_lanes(event == 'laneChange')
       self._status_strip.render(status_strip.strip_rect(self._content_rect))
 
     # Custom UI extension point - add custom overlays here

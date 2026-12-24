@@ -10,13 +10,15 @@ from unittest import mock
 
 import raylib_nb as rl
 
+from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.mici.onroad import status
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import GREEN, WHITE, OFF, StatusStrip
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import GREEN, WHITE, OFF, TEXT, RoadName, StatusStrip, Swap
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.sunnypilot.selfdrive.ui.stop_helper import Notice
 
 CONTENT = rl.Rectangle(0, 0, 536, 240)
 
@@ -136,3 +138,77 @@ class TestMiciStatusStrip(OpenpilotTestCase):
         assert not status_strip.enabled()
     with mock.patch.object(status_strip.gui_app, 'sunnypilot_ui', lambda: False), mock.patch.object(status_strip, 'ENABLED', True):
       assert not status_strip.enabled()
+
+  def test_makes_way_for_every_alert_but_the_lane_change_prompt(self):
+    from openpilot.selfdrive.selfdrived.events import EVENTS, EVENT_NAME, ET
+    AlertStatus = log.SelfdriveState.AlertStatus
+    stays = set()
+    with mock.patch.object(ui_state, 'lane_change_light', True):
+      for event, types in EVENTS.items():
+        for alert_type in vars(ET).values():
+          if isinstance(alert_type, str) and alert_type in types:
+            name = f"{EVENT_NAME[event]}/{alert_type}"
+            for alert_status in (AlertStatus.normal, AlertStatus.userPrompt, AlertStatus.critical):
+              if status_strip.stays_under(SimpleNamespace(alert_type=name, status=alert_status)):
+                assert alert_status == AlertStatus.normal
+                stays.add(EVENT_NAME[event])
+    assert stays == {'preLaneChangeLeft', 'preLaneChangeRight', 'laneChange'}
+
+  def test_light_turned_off_makes_way_for_all_of_them(self):
+    with mock.patch.object(ui_state, 'lane_change_light', False):
+      for name in status_strip.LANE_CHANGE_PROMPTS:
+        assert not status_strip.stays_under(SimpleNamespace(alert_type=f"{name}/warning", status=log.SelfdriveState.AlertStatus.normal))
+
+  def test_night_tones(self):
+    for tint in (GREEN, WHITE, OFF, TEXT):
+      assert rgba(status_strip.night_tone(tint, 0)) == rgba(tint)
+      dark = status_strip.night_tone(tint, 1)
+      assert dark.a == tint.a and max(dark.r, dark.g, dark.b) < 0.7 * 255
+    r, g, b, _ = rgba(status_strip.night_tone(GREEN, 1))
+    assert g > 2 * max(r, b)  # who is steering stays green
+    r, g, b, _ = rgba(status_strip.night_tone(WHITE, 1))
+    assert r > g > b
+
+  def test_timer_text(self):
+    assert [status_strip.timer_text(s) for s in (0, 9.9, 34, 60, 754)] == ["0:00", "0:09", "0:34", "1:00", "12:34"]
+
+  def test_road_name_gets_smaller_before_it_is_cut(self):
+    def measure(words: str, size: int) -> float:
+      return len(words) * size / 2
+    assert status_strip.fit_road("Main St", 200, measure) == ("Main St", 27)
+    assert status_strip.fit_road("Lakeview Drive", 180, measure) == ("Lakeview Drive", 24)
+    name, size = status_strip.fit_road("Martin Luther King Jr Boulevard", 200, measure)
+    assert size == 21 and name.endswith("...") and not name.endswith(" ...") and measure(name, size) <= 200
+
+  def test_one_thing_at_a_time(self):
+    swap = Swap()
+    swap.jump("set speed")
+    seen = []
+    for _ in range(60):
+      swap.update("timer", 1 / 60)
+      seen.append((swap.shown, swap.alpha))
+    faded = [alpha for shown, alpha in seen if shown == "set speed"]
+    assert faded == sorted(faded, reverse=True) and seen[-1] == ("timer", 1.0)
+
+  def test_road_name_survives_a_junction(self):
+    road, now = RoadName(), 0.0
+    for name, seconds, shown in (("Main St", 2, "Main St"), ("", 3, "Main St"), ("Lakeview Dr", 2, "Lakeview Dr"), ("", 8, "")):
+      for _ in range(seconds * 60):
+        now += 1 / 60
+        road.update(now, name, 1 / 60, jump=False)
+      assert road.swap.shown == shown
+    assert road.opened == 0  # and the words are back
+
+  def test_what_shows_next_to_your_speed(self):
+    helper = SimpleNamespace(notice=None, stopped=None, notice_age=0.0)
+    with mock.patch.object(ui_state, 'stop_helper', helper), mock.patch.object(ui_state, 'standstill_timer', True, create=True):
+      assert StatusStrip._left_wanted() == "set speed"
+      helper.stopped = 1.0
+      assert StatusStrip._left_wanted() == "set speed"  # a short stop is not a wait
+      helper.stopped = 3.0
+      assert StatusStrip._left_wanted() == "timer"
+      helper.notice = Notice.GREEN_LIGHT
+      assert StatusStrip._left_wanted() == Notice.GREEN_LIGHT
+      helper.notice = None
+      with mock.patch.object(ui_state, 'standstill_timer', False, create=True):
+        assert StatusStrip._left_wanted() == "set speed"

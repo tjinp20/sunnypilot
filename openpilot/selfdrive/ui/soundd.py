@@ -17,6 +17,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.selfdrive.ui.car_chimes import CarChimes
 from openpilot.sunnypilot.selfdrive.ui.gentle_sounds import GentleSounds
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
+from openpilot.sunnypilot.selfdrive.ui.stop_chimes import StopChimes
 
 SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
@@ -84,6 +85,7 @@ class Soundd(QuietMode):
     self.load_sounds()
     self.gentle = GentleSounds(self.loaded_sounds, SAMPLE_RATE)
     self.car_chimes = CarChimes(self.loaded_sounds[AudibleAlert.engage], SAMPLE_RATE)
+    self.stop_chimes = StopChimes(self.loaded_sounds[AudibleAlert.prompt], SAMPLE_RATE)
 
     self.current_alert = AudibleAlert.none
     self.current_volume = MIN_VOLUME
@@ -119,6 +121,7 @@ class Soundd(QuietMode):
     if self.should_play_sound(self.current_alert):
       num_loops = sound_list[self.current_alert][1]
       sound_data = self.car_chimes.pick(self.current_alert, self.gentle.pick(self.current_alert, self.loaded_sounds))
+      sound_data = self.stop_chimes.pick(self.current_alert, sound_data)
       written_frames = 0
 
       current_sound_frame = self.current_sound_frame % len(sound_data)
@@ -165,6 +168,7 @@ class Soundd(QuietMode):
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
+      self.stop_chimes.update(sm['selfdriveState'].alertType, new_alert, sm['radarState'].leadOne.present)
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)
@@ -189,7 +193,7 @@ class Soundd(QuietMode):
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'radarState'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import datetime
 import os
 import random
 import time
@@ -12,9 +13,12 @@ import raylib_nb as rl
 
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
+from openpilot.common.time_helpers import system_time_valid
+from openpilot.sunnypilot.selfdrive.ui.sky import moon_phase
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.road_scene import NIGHT, RoadScene
+from openpilot.system.ui.sunnypilot.widgets.seasons import PARAM as SEASONS_PARAM, Season, season_now
 from openpilot.system.ui.widgets import Widget
 
 
@@ -123,7 +127,8 @@ class ScreenSaverSP(Widget):
 
 
 class NightRoadScreenSaver(ScreenSaverSP):
-  """The comma four's screensaver: driving down an empty road at night, with a shooting star now and then."""
+  """The comma four's screensaver: driving down an empty road at night under tonight's moon, with a shooting star now and then.
+  New Year's, summer and Halloween have a night of their own."""
   SPEED = 0.8  # dashes of the center line per second
   FIRST_STAR = 2.6  # seconds after it starts
   STAR_INTERVAL = 11.0
@@ -132,11 +137,23 @@ class NightRoadScreenSaver(ScreenSaverSP):
   def __init__(self, params: Params | None = None):
     super().__init__(params)
     self._scene: RoadScene | None = None
+    self._season: Season | None = None
+    self._phase: float | None = None
     self._time = 0.0
 
   def show_event(self):
     super().show_event()
     self._time = 0.0
+    self._scene = None  # the date or the switch can have changed since last time
+
+  def _new_scene(self, w: float, h: float) -> RoadScene:
+    scene = RoadScene(w, h)
+    self._scene, self._season, self._phase = scene, None, None
+    if system_time_valid() and self._params.get(SEASONS_PARAM, return_default=True):
+      season = season_now()
+      self._season = season(scene) if season is not None and season.at_night else None
+      self._phase = moon_phase(datetime.datetime.now(datetime.UTC))
+    return scene
 
   def _update_state(self):
     self._update_timeout()
@@ -144,13 +161,19 @@ class NightRoadScreenSaver(ScreenSaverSP):
 
   def _render(self, rect: rl.Rectangle):
     self.set_rect(rect)
-    if self._scene is None or (self._scene.w, self._scene.h) != (rect.width, rect.height):
-      self._scene = RoadScene(rect.width, rect.height)
-    self._scene.draw(NIGHT, self._time, self._time * self.SPEED, moon=True)
+    scene = self._scene
+    if scene is None or (scene.w, scene.h) != (rect.width, rect.height):
+      scene = self._new_scene(rect.width, rect.height)
+    travel = self._time * self.SPEED
+    if self._season is not None:
+      scene.draw(self._season.look, self._time, travel)
+      self._season.draw(self._time, travel)
+      return -1
+    scene.draw(NIGHT, self._time, travel, moon=True, phase=self._phase)
 
     if self._time >= self.FIRST_STAR:
       count, since = divmod(self._time - self.FIRST_STAR, self.STAR_INTERVAL)
-      self._scene.draw_shooting_star(since, self.STAR_SHIFTS[int(count) % len(self.STAR_SHIFTS)])
+      scene.draw_shooting_star(since, self.STAR_SHIFTS[int(count) % len(self.STAR_SHIFTS)])
     return -1
 
 

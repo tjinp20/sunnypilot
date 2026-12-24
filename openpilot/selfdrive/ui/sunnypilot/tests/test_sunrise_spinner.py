@@ -16,7 +16,7 @@ from openpilot.common import time_helpers
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.system.ui import spinner as spinner_module
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.system.ui.sunnypilot.widgets import road_scene, sunrise_spinner
+from openpilot.system.ui.sunnypilot.widgets import road_scene, seasons, sunrise_spinner
 from openpilot.system.ui.sunnypilot.widgets.sunrise_spinner import DAWN_LEVEL, SunriseSpinner, smooth
 
 WIDTH, HEIGHT = 536, 240
@@ -66,6 +66,12 @@ def imports(module) -> set[str]:
 
 
 class TestSunriseSpinner(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    patch = mock.patch.object(sunrise_spinner, "season_now", return_value=None)  # whatever day it is. test_seasons has those
+    patch.start()
+    self.addCleanup(patch.stop)
+
   def test_horizon_light_is_the_real_progress(self):
     for progress in (0, 25, 50, 100):
       with self.subTest(progress=progress):
@@ -137,11 +143,12 @@ class TestSunriseSpinner(OpenpilotTestCase):
 
   def test_imports_nothing_the_stock_spinner_does_not(self):
     # this is up while openpilot compiles, so anything that needs a compiled module is not there yet
-    allowed = imports(spinner_module) | set(sys.stdlib_module_names)
-    own = {road_scene.__name__, time_helpers.__name__}  # and what these import counts too
-    for module in (sunrise_spinner, road_scene, time_helpers):
+    allowed = imports(spinner_module)
+    own = {road_scene.__name__, seasons.__name__, time_helpers.__name__}  # and what these import counts too
+    for module in (sunrise_spinner, road_scene, seasons, time_helpers):
       with self.subTest(module=module.__name__):
-        assert imports(module) <= allowed | own, imports(module) - allowed - own
+        extra = {name for name in imports(module) - allowed - own if name.split(".")[0] not in sys.stdlib_module_names}
+        assert not extra, extra
 
   def test_snow_in_december_only(self):
     for month, day, clock_set, snow in ((12, 1, True, True), (12, 31, True, True), (12, 23, False, False), (11, 30, True, False), (1, 1, True, False)):

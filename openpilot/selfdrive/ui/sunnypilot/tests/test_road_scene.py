@@ -30,6 +30,12 @@ class TestRoadScene(OpenpilotTestCase):
 
 
 class TestNightRoad(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    patch = mock.patch.object(screen_saver, "season_now", return_value=None)  # whatever day it is. test_seasons has those
+    patch.start()
+    self.addCleanup(patch.stop)
+
   def run_for(self, saver: NightRoadScreenSaver, seconds: float) -> list[FakeRaylib]:
     frames = []
     for _ in range(round(seconds * FPS)):

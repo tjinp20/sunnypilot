@@ -4,6 +4,8 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
+
 import numpy as np
 
 from openpilot.cereal import log
@@ -20,10 +22,11 @@ class TestDriveTracker(OpenpilotTestCase):
     self.tracker = DriveTracker()
     self.now = 1000.0
 
-  def run_for(self, seconds: float, *, ignition=True, started=True, speed=0.0, shown=None, steering=False, alert="", status=AlertStatus.normal):
+  def run_for(self, seconds: float, *, ignition=True, started=True, speed=0.0, shown=None, steering=False, alert="", status=AlertStatus.normal,
+              accel=0.0):
     for _ in range(round(seconds / STEP)):
       self.now += STEP
-      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status)
+      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status, accel)
 
   def park(self) -> Drive | None:
     self.run_for(0.5, ignition=False, started=False)
@@ -89,3 +92,60 @@ class TestDriveTracker(OpenpilotTestCase):
     self.run_for(30, steering=True)
     drive = self.park()
     assert drive is not None and drive.steered_share == 0
+
+  def test_longest_steered_stretch(self):
+    self.run_for(60, speed=20.0, steering=True)
+    self.run_for(30, steering=True)  # a red light does not end it, and does not count
+    self.run_for(120, speed=20.0, steering=True)
+    self.run_for(5, speed=20.0)
+    self.run_for(100, speed=20.0, steering=True)
+    drive = self.park()
+    assert drive is not None
+    np.testing.assert_allclose(drive.longest_steered, 180, atol=0.2)
+
+  def test_smooth_drive_is_a_hundred(self):
+    for accel in (1.5, -1.5, 0.0):
+      self.run_for(120, speed=15.0, accel=accel)
+    drive = self.park()
+    assert drive is not None and drive.smoothness == 100 and drive.hard_brakes == 0
+
+  def test_a_hard_brake_is_counted_once_and_felt(self):
+    self.run_for(300, speed=15.0)
+    for push in (-2.5, -3.5, -2.6, -3.4, -2.2):  # the foot is never flat on the pedal
+      self.run_for(0.4, speed=12.0, accel=push)
+    self.run_for(300, speed=15.0)
+    once = self.park()
+    assert once is not None and once.hard_brakes == 1 and 85 < once.smoothness < 97
+    self.run_for(300, speed=15.0)
+    for _ in range(3):
+      self.run_for(1.5, speed=12.0, accel=-4.0)
+      self.run_for(60, speed=12.0)
+    often = self.park()
+    assert often is not None and often.hard_brakes == 3 and often.smoothness < once.smoothness - 8
+
+  def test_score_never_leaves_the_scale(self):
+    self.run_for(600, speed=10.0, accel=-50.0)
+    for _ in range(40):
+      self.run_for(1, speed=10.0, accel=-8.0)
+      self.run_for(1, speed=10.0)
+    drive = self.park()
+    assert drive is not None and drive.smoothness == 0 and math.isfinite(drive.roughness)
+
+  def test_standing_still_is_not_felt(self):
+    self.run_for(60, speed=0.0, accel=-5.0)  # some cars report a push while the brake holds them
+    drive = self.park()
+    assert drive is not None and drive.hard_brakes == 0 and drive.roughness == 0
+
+  def test_line_keeps_the_shape_however_long_the_drive(self):
+    for minutes in (3, 40, 300):
+      tracker = DriveTracker()
+      for i in range(minutes * 60 * 2):
+        at = i / (minutes * 120)
+        tracker.update(i / 2, True, True, 30 * math.sin(math.pi * at), 0, False, accel=-4.0 if 0.7 < at < 0.72 else 0.0)
+      tracker.update(1e6, False, False, 0, 0, False)
+      drive = tracker.take_finished()
+      assert drive is not None and 50 <= len(drive.line) <= 120
+      speeds, brakes = np.array(drive.line).T
+      assert abs(speeds.argmax() / len(speeds) - 0.5) < 0.05 and 29 < speeds.max() <= 30
+      hard = np.flatnonzero(brakes > 3) / len(brakes)
+      assert len(hard) and hard.min() > 0.66 and hard.max() < 0.76

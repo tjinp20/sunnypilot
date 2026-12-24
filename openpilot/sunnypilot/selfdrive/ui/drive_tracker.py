@@ -7,10 +7,11 @@ See the LICENSE.md file in the root directory for more details.
 Adds up one drive while it happens, for the recap on the comma four when you park.
 
 A drive runs from the first time openpilot starts until the ignition goes off. A restart of the driving processes in
-between, which some settings ask for, is part of the same drive. Nothing is saved: the numbers live in the UI process
-until the recap has been shown.
+between, which some settings ask for, is part of the same drive. The numbers live in the UI process until the recap has
+been shown. What is kept after that is in drive_log.py.
 """
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 
 from openpilot.cereal import log
 
@@ -19,6 +20,14 @@ AlertStatus = log.SelfdriveState.AlertStatus
 MAX_STEP = 1.0  # seconds. After a longer gap than this nobody knows what happened in between
 MOVING_SPEED = 0.5  # m/s
 ALERT_GAP = 2.0  # seconds. The same alert coming back sooner than this is still the same one
+
+# how smooth the braking and pulling away were
+COMFORT = 1.8  # m/s^2. Up to here nobody in the car notices
+HARD_BRAKE, HARD_BRAKE_OVER = 3.0, 2.0  # m/s^2. About what makes a bag slide off the seat, and when it counts as let go
+FELT = 0.16  # how fast the score drops with each bit of roughness in a minute
+HARD_BRAKE_COST = 4  # points, on top
+SHORTEST_SCORED = 5.0  # minutes. On a shorter drive one hard stop would count for too much
+MAX_ACCEL = 8.0  # m/s^2. More than this is a glitch
 
 
 @dataclass
@@ -29,15 +38,48 @@ class Drive:
   moving: float = 0.0  # seconds
   steered: float = 0.0  # seconds of those with openpilot steering
   alerts: int = 0  # times it asked you for something
+  longest_steered: float = 0.0  # seconds on the move without steering turning off
+  hard_brakes: int = 0
+  roughness: float = 0.0  # what went over the comfortable push, squared and added up
+  line: list[tuple[float, float]] = field(default_factory=list)  # the drive as a line: speed, and the hardest braking at each point, m/s and m/s^2
 
   @property
   def steered_share(self) -> float:
     return self.steered / self.moving if self.moving > 0 else 0.0
 
+  @property
+  def smoothness(self) -> int:
+    """0 to 100. A drive without a push you would notice is 100, and it takes a really rough one to get below 50."""
+    score = 100 * math.exp(-FELT * self.roughness / max(self.moving / 60, SHORTEST_SCORED))
+    return max(0, round(score - HARD_BRAKE_COST * self.hard_brakes))
+
 
 def asks_for_something(alert_type: str, alert_status: int) -> bool:
   """Orange and red alerts. The greeting at the start is orange on a development branch, and does not count."""
   return alert_status != AlertStatus.normal and not alert_type.startswith("startup")
+
+
+class SpeedLine:
+  """Keeps the shape of a drive in a fixed number of points, however long it gets."""
+  MOST_POINTS = 120
+
+  def __init__(self, points: list[tuple[float, float]]):
+    self._points = points
+    self._seconds = 1.0  # what one point stands for
+    self._time = self._distance = self._brake = 0.0
+
+  def add(self, step: float, speed: float, brake: float) -> None:
+    self._time += step
+    self._distance += speed * step
+    self._brake = max(self._brake, brake)
+    if self._time < self._seconds:
+      return
+    self._points.append((self._distance / self._time, self._brake))
+    self._time = self._distance = self._brake = 0.0
+    if len(self._points) >= self.MOST_POINTS:
+      pairs = zip(self._points[::2], self._points[1::2], strict=True)
+      self._points[:] = [((a[0] + b[0]) / 2, max(a[1], b[1])) for a, b in pairs]
+      self._seconds *= 2
 
 
 class DriveTracker:
@@ -47,10 +89,13 @@ class DriveTracker:
     self._last_update: float | None = None
     self._last_alert = ""
     self._last_alert_time = float("-inf")
+    self._line = SpeedLine([])
+    self._stretch = 0.0
+    self._braking_hard = False
 
   def update(self, now: float, ignition: bool, started: bool, speed: float, shown_speed: float, steering: bool,
-             alert_type: str = "", alert_status: int = AlertStatus.normal) -> None:
-    """Call this often. speed is the car's real speed and shown_speed the one on its dashboard, both in m/s."""
+             alert_type: str = "", alert_status: int = AlertStatus.normal, accel: float = 0.0) -> None:
+    """Call this often. speed is the car's real speed and shown_speed the one on its dashboard, both in m/s. accel is in m/s^2."""
     step = 0.0 if self._last_update is None else min(max(now - self._last_update, 0.0), MAX_STEP)
     self._last_update = now
 
@@ -65,6 +110,8 @@ class DriveTracker:
       self._drive = Drive()
       self._finished = None
       self._last_alert, self._last_alert_time = "", float("-inf")
+      self._line = SpeedLine(self._drive.line)
+      self._stretch, self._braking_hard = 0.0, False
       step = 0.0
 
     drive = self._drive
@@ -74,10 +121,23 @@ class DriveTracker:
 
     drive.distance += max(speed, 0.0) * step
     drive.top_speed = max(drive.top_speed, shown_speed)
+    push = min(max(accel, -MAX_ACCEL), MAX_ACCEL) if speed > MOVING_SPEED else 0.0
     if speed > MOVING_SPEED:
       drive.moving += step
       if steering:
         drive.steered += step
+        self._stretch += step  # a stop at a light does not end it
+        drive.longest_steered = max(drive.longest_steered, self._stretch)
+    if not steering:
+      self._stretch = 0.0
+
+    drive.roughness += max(abs(push) - COMFORT, 0.0) ** 2 * step
+    if self._braking_hard:
+      self._braking_hard = push < -HARD_BRAKE_OVER
+    elif push < -HARD_BRAKE:
+      self._braking_hard = True
+      drive.hard_brakes += 1
+    self._line.add(step, max(speed, 0.0), max(-push, 0.0))
 
     if asks_for_something(alert_type, alert_status):
       if alert_type != self._last_alert or now - self._last_alert_time > ALERT_GAP:

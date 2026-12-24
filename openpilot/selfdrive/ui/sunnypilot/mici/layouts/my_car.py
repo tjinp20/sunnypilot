@@ -96,6 +96,14 @@ GLOW_PARAM = "EngageGlow"
 CAR_LOOKS_PARAM = "CarLooks"
 RECAP_PARAM = "DriveRecap"
 SCREEN_SAVER_PARAM = "ScreenSaverEnabled"
+LANE_LIGHT_PARAM = "LaneChangeLight"
+RED_LIGHT_PARAM = "GreenLightAlert"
+NIGHT_STRIP_PARAM = "NightStrip"
+ROAD_NAME_PARAM = "RoadNameToggle"
+RECORDS_PARAM = "DriveRecords"
+SMOOTH_PARAM = "SmoothScore"
+CAR_ON_ROAD_PARAM = "CarOnRoad"
+SEASONS_PARAM = "SeasonScenes"
 
 
 @dataclass(frozen=True)
@@ -104,6 +112,7 @@ class DeviceSwitch:
   title: str
   hint: str
   description: str
+  also: tuple[str, ...] = ()  # params that go with it. The switch shows on once all of them are
 
 
 DEVICE_SWITCHES = (
@@ -118,6 +127,24 @@ DEVICE_SWITCHES = (
                        "in a strip along the bottom. Turn off for the stock side panel.")),
 )
 
+# what the status strip can do besides the speeds, on a page of their own
+STRIP_SWITCHES = (
+  DeviceSwitch(LANE_LIGHT_PARAM, tr_noop("lane light"), tr_noop("follows blinkers"),
+               tr_noop("When you signal, a light runs along the status strip to that side, and the strip stays up during the lane change " +
+                       "messages. Every other alert looks the way it always did. Needs the status strip.")),
+  DeviceSwitch(RED_LIGHT_PARAM, tr_noop("red light"), tr_noop("timer and chime"),
+               tr_noop("Counts how long you have been stopped, and chimes when the light turns green or the car ahead moves off. Only works " +
+                       "while cruise is off, and it can miss one or get it wrong. Always look for yourself before you go."),
+               also=("LeadDepartAlert", "StandstillTimer")),
+  DeviceSwitch(NIGHT_STRIP_PARAM, tr_noop("night strip"), tr_noop("dim and warm"),
+               tr_noop("After sunset the status strip gets dimmer and warmer, so it is easier on your eyes. The steering icon stays green " +
+                       "when sunnypilot steers.")),
+  DeviceSwitch(ROAD_NAME_PARAM, tr_noop("road name"), tr_noop("needs offline map"),
+               tr_noop("Show the name of the street you are on in the status strip. It comes from the offline map, so download your area first.")),
+)
+STRIP_TITLE = tr_noop("strip extras")
+STRIP_HINT = tr_noop("lights, timer, roads")
+
 # the ones that only change how the device looks and sounds, on a page of their own
 LOOK_SWITCHES = (
   DeviceSwitch(GLOW_PARAM, tr_noop("engage glow"), tr_noop("light on the strip"),
@@ -129,6 +156,17 @@ LOOK_SWITCHES = (
   DeviceSwitch(RECAP_PARAM, tr_noop("drive recap"), tr_noop("when you park"),
                tr_noop("When you turn the car off after a drive, the sun goes down and a recap comes up: distance, time, top speed, how much " +
                        "sunnypilot steered, and alerts. Tap to skip.")),
+  DeviceSwitch(RECORDS_PARAM, tr_noop("records"), tr_noop("and your week"),
+               tr_noop("Adds your week to the drive recap, and a gold line when a drive beats your longest one or your longest steered stretch. " +
+                       "Totals are saved on this device only. Needs drive recap.")),
+  DeviceSwitch(SMOOTH_PARAM, tr_noop("smoothness"), tr_noop("after a drive"),
+               tr_noop("Adds a score out of 100 to the drive recap for how gently the car sped up and slowed down, with your best " +
+                       "to beat. The line of the drive turns orange where it braked hard. Needs drive recap.")),
+  DeviceSwitch(CAR_ON_ROAD_PARAM, tr_noop("your car"), tr_noop("on home screen"),
+               tr_noop("The car you are in pulls up on the home screen's road, with its lights on after dark.")),
+  DeviceSwitch(SEASONS_PARAM, tr_noop("seasons"), tr_noop("on the road"),
+               tr_noop("The loading screen's road changes with the time of the year: New Year's, spring, summer, fall, Halloween and snow in December. " +
+                       "The night road and the home screen show tonight's moon.")),
   DeviceSwitch(SCREEN_SAVER_PARAM, tr_noop("night road"), tr_noop("screensaver"),
                tr_noop("Show a road at night for a few minutes when the device is parked and idle, instead of turning the screen off right away.")),
 )
@@ -182,8 +220,12 @@ class CarSettingToggle(BigToggle):
     self._on_request(self.key, not self._checked)
 
 
+SWITCH_PARAMS = {switch.param: (switch.param, *switch.also) for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES)}
+
+
 def set_device_switch(param: str, state: bool):
-  ui_state.params.put_bool(param, state, block=True)
+  for key in SWITCH_PARAMS[param]:
+    ui_state.params.put_bool(key, state, block=True)
   ui_state.update_params()  # the screens read these from ui_state. The sound process reads its own itself
 
 
@@ -197,16 +239,16 @@ def device_toggles(switches: tuple[DeviceSwitch, ...]) -> dict[str, BigToggle]:
 
 def sync_device_toggles(toggles: dict[str, BigToggle]):
   for param, toggle in toggles.items():
-    toggle.set_checked(bool(ui_state.params.get(param, return_default=True)))
+    toggle.set_checked(all(ui_state.params.get(key, return_default=True) for key in SWITCH_PARAMS[param]))
 
 
-class LooksPage(NavScroller):
-  """The switches for how the device looks and sounds."""
+class SwitchPage(NavScroller):
+  """A page with some of the device's own switches."""
 
-  def __init__(self):
+  def __init__(self, switches: tuple[DeviceSwitch, ...]):
     super().__init__()
     self._last_sync = 0.0
-    self._toggles = device_toggles(LOOK_SWITCHES)
+    self._toggles = device_toggles(switches)
     self._scroller.add_widgets(list(self._toggles.values()))
 
   def show_event(self):
@@ -251,14 +293,16 @@ class MyCarLayoutMici(NavScroller):
       card.set_enabled(lambda g=group: g in self._groups and driving.rules.group_lock(self._groups[g]) == driving.Lock.NONE)
 
     self._device_toggles = device_toggles(DEVICE_SWITCHES)
-    self._looks_page = LooksPage()
+    self._strip_page = SwitchPage(STRIP_SWITCHES)
+    self._strip_card = driving.ValueCard(tr(STRIP_TITLE), tr(STRIP_HINT), lambda: gui_app.push_widget(self._strip_page))
+    self._looks_page = SwitchPage(LOOK_SWITCHES)
     self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
 
     # the MADS options sit right after MADS, the other two groups after the car's own toggles
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._looks_card])
+                                *self._device_toggles.values(), self._strip_card, self._looks_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
