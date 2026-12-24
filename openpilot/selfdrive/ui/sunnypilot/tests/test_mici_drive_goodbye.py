@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import datetime
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
@@ -15,6 +16,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM, Best, DriveLog, Record, Saved
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
 
+PLACES = [(39.74 + 0.002 * i, -104.99 + 0.0005 * (i % 7)) for i in range(40)]
 # a sample drive: 2.5 miles in 9 minutes, up to 37 mph
 FIRST = Drive(duration=540, distance=4023, top_speed=16.54, moving=400, steered=348, alerts=2)
 
@@ -38,6 +40,9 @@ class TestDriveGoodbye(OpenpilotTestCase):
       mock.patch.object(ui_state, "params", mock.Mock(get=lambda key: self.saved.get(key), put=lambda key, value, **kwargs: self.saved.update({key: value}))),
       mock.patch.object(ui_state, "drive_records", False),
       mock.patch.object(ui_state, "smooth_score", False),
+      mock.patch.object(ui_state, "drive_art", False),
+      mock.patch.object(drive_goodbye.StatesMap, "start", lambda self: None),
+      mock.patch.object(drive_goodbye.drive_art.DriveArt, "start", lambda self: None),
       mock.patch.object(drive_goodbye, "system_time_valid", lambda: True),
     )
     for patcher in patchers:
@@ -128,6 +133,46 @@ class TestDriveGoodbye(OpenpilotTestCase):
       self.turn_on(*names)
       self.end_drive()
       assert len(self.stack.pop()._pages) == pages
+
+  def test_order_of_all_the_pages(self):
+    self.turn_on("drive_records", "smooth_score", "drive_art")
+    with mock.patch.object(ui_state.state_watch, "visited", ["CO", "WY"]):
+      self.end_drive(replace(FIRST, places=list(PLACES), new_states=["WY"]))
+    screen = self.stack[-1]
+    assert len(screen._pages) == 5 and screen._art_page == 1 and screen._map.new == ["WY"]
+    assert screen._pages[:3] == [screen._render_recap, screen._render_art, screen._render_states]
+
+  def test_no_page_for_states_you_know(self):
+    with mock.patch.object(ui_state.state_watch, "visited", ["CO"]):
+      self.end_drive()
+      assert len(self.stack.pop()._pages) == 1
+      with mock.patch.object(ui_state, "state_lines", False):
+        self.end_drive(replace(FIRST, new_states=["CO"]))
+    assert len(self.stack[-1]._pages) == 1
+
+  def test_where_you_went_is_forgotten(self):
+    for art in (True, False):
+      drive = replace(FIRST, places=list(PLACES))
+      with mock.patch.object(ui_state, "drive_art", art):
+        self.end_drive(drive)
+      assert drive.places == []
+      screen = self.stack.pop()
+      screen.hide_event()
+      assert screen._art is None or screen._art._line is None
+    assert "39.7" not in str(self.saved.get(PARAM)) and "places" not in repr(replace(FIRST, places=list(PLACES)))
+
+  def test_drive_art_is_never_the_page_that_stays(self):
+    self.turn_on("drive_art")
+    self.end_drive(replace(FIRST, places=list(PLACES)))
+    screen, seen = self.stack[-1], []
+    while self.stack[-1] is screen and len(seen) < 600:
+      self.clock += 0.1
+      screen._update_state()
+      seen.append(screen._page)
+    assert self.stack == [self.main] and seen.count(1) * 0.1 > drive_goodbye.drive_art.SECONDS - 0.5
+
+  def test_line_under_the_drive_art(self):
+    assert drive_goodbye.line_text(FIRST, False) == "2.5 miles, 9 minutes"
 
   def test_nothing_is_saved_when_both_are_off(self):
     self.end_drive()

@@ -23,6 +23,7 @@ from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.state_welcome import StateWelcome
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
@@ -201,6 +202,7 @@ class AugmentedRoadView(CameraView):
 
     # status strip: the camera takes the side panel's space, and a strip along the bottom shows what the panel's icons did
     self._status_strip = status_strip.StatusStrip()
+    self._state_welcome = StateWelcome()
     self._fade_texture_wide = gui_app.texture("icons_mici/onroad/onroad_fade.png", gui_app.width, gui_app.height, keep_aspect_ratio=False)
 
   def is_swiping_left(self) -> bool:
@@ -294,6 +296,9 @@ class AugmentedRoadView(CameraView):
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(hud_rect)
+
+    # only while nothing else is up there: no alert, not the set speed, and no navigation next to it
+    self._state_welcome.draw(self._content_rect, alert_to_render is None and not show_navigation and not self._hud_renderer.drawing_top_icons())
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

@@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, Se
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_driving as driving
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Control, Lock
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPage, count_text
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -104,6 +105,11 @@ RECORDS_PARAM = "DriveRecords"
 SMOOTH_PARAM = "SmoothScore"
 CAR_ON_ROAD_PARAM = "CarOnRoad"
 SEASONS_PARAM = "SeasonScenes"
+LIMIT_SIGN_PARAM = "SpeedLimitSign"
+SLOW_NOTES_PARAM = "SlowdownNotes"
+TRAFFIC_PARAM = "TrafficTimer"
+STATES_PARAM = "StateWelcome"
+ART_PARAM = "DriveArt"
 
 
 @dataclass(frozen=True)
@@ -141,6 +147,15 @@ STRIP_SWITCHES = (
                        "when sunnypilot steers.")),
   DeviceSwitch(ROAD_NAME_PARAM, tr_noop("road name"), tr_noop("needs offline map"),
                tr_noop("Show the name of the street you are on in the status strip. It comes from the offline map, so download your area first.")),
+  DeviceSwitch(LIMIT_SIGN_PARAM, tr_noop("limit sign"), tr_noop("amber when over"),
+               tr_noop("Show the speed limit between your speed and the set speed. It turns amber when you are over the limit by more than " +
+                       "your own offset, and dims when the limit is only the last one it saw. Signs can be missed or read wrong.")),
+  DeviceSwitch(SLOW_NOTES_PARAM, tr_noop("why it slows"), tr_noop("curve or limit"),
+               tr_noop("Says in the status strip when sunnypilot slows down for a curve or for a lower speed limit. " +
+                       "Only on cars whose speed sunnypilot sets.")),
+  DeviceSwitch(TRAFFIC_PARAM, tr_noop("traffic timer"), tr_noop("stop and go"),
+               tr_noop("Counts how long you have been in stop and go traffic on a fast road, in the status strip and in the drive recap. " +
+                       "It takes about two minutes until it is sure.")),
 )
 STRIP_TITLE = tr_noop("strip extras")
 STRIP_HINT = tr_noop("lights, timer, roads")
@@ -162,6 +177,12 @@ LOOK_SWITCHES = (
   DeviceSwitch(SMOOTH_PARAM, tr_noop("smoothness"), tr_noop("after a drive"),
                tr_noop("Adds a score out of 100 to the drive recap for how gently the car sped up and slowed down, with your best " +
                        "to beat. The line of the drive turns orange where it braked hard. Needs drive recap.")),
+  DeviceSwitch(ART_PARAM, tr_noop("drive art"), tr_noop("after a drive"),
+               tr_noop("Draws the drive as one line of light after the recap, with no map and no street names, and then it is gone. " +
+                       "Where you went is never saved for it. Needs drive recap.")),
+  DeviceSwitch(STATES_PARAM, tr_noop("state lines"), tr_noop("welcome to..."),
+               tr_noop("A welcome in the state's colors when you drive into another one, and a map of all the ones you have driven in. " +
+                       "Works without the internet. The list is saved on this device only.")),
   DeviceSwitch(CAR_ON_ROAD_PARAM, tr_noop("your car"), tr_noop("on home screen"),
                tr_noop("The car you are in pulls up on the home screen's road, with its lights on after dark.")),
   DeviceSwitch(SEASONS_PARAM, tr_noop("seasons"), tr_noop("on the road"),
@@ -298,11 +319,15 @@ class MyCarLayoutMici(NavScroller):
     self._looks_page = SwitchPage(LOOK_SWITCHES)
     self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
 
+    self._states_page = StatesPage()
+    self._states_card = driving.ValueCard(tr("your states"), "", lambda: gui_app.push_widget(self._states_page))
+    self._states_card.set_visible(lambda: ui_state.state_lines and bool(ui_state.state_watch.visited))
+
     # the MADS options sit right after MADS, the other two groups after the car's own toggles
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._strip_card, self._looks_card])
+                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._states_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -329,6 +354,9 @@ class MyCarLayoutMici(NavScroller):
                                     engaged=ui_state.engaged, offroad=ui_state.is_offroad())
     self._offers = {offer.key: offer for offer in offers}
     sync_device_toggles(self._device_toggles)
+    states = count_text(len(ui_state.state_watch.visited))
+    if self._states_card.get_value() != states:
+      self._states_card.set_value(states)
 
     self._groups = driving.current_groups()
     for group, group_offers in self._groups.items():

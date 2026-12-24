@@ -1,0 +1,143 @@
+"""
+Copyright (c) 2021-, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+"""
+import time
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+import numpy as np
+
+from openpilot.cereal import custom, messaging
+from openpilot.common.constants import CV
+from openpilot.common.params import Params
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.ui.sunnypilot import ui_state as ui_state_sp
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
+from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign, Why
+from openpilot.sunnypilot.selfdrive.ui.states import StateFinder, StateWatch
+
+MPH = CV.MPH_TO_MS
+PlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
+
+
+class TestDriveWatch(OpenpilotTestCase):
+  """What ui_state makes of the real messages."""
+
+  def setUp(self):
+    super().setUp()
+    self.now = 100.0
+    self.messages: dict[str, Any] = {name: getattr(messaging.new_message(name), name) for name in
+                                     ("carState", "selfdriveState", "longitudinalPlanSP", "radarState", "gpsLocation", "gpsLocationExternal")}
+    fake_sm: Any = mock.MagicMock()
+    fake_sm.__getitem__.side_effect = lambda name: self.messages[name]
+    fake_sm.valid = {"gpsLocation": True, "gpsLocationExternal": True, "selfdriveStateSP": False}
+    fake_sm.recv_time = {"gpsLocation": float("inf"), "gpsLocationExternal": float("inf")}
+    fake_sm.logMonoTime = {"gpsLocation": 2, "gpsLocationExternal": 1}
+    self.params = Params()
+    self.watch = StateWatch(dict, [])
+    square = np.array([(-109.05, 37.0), (-109.05, 41.0), (-102.05, 41.0), (-102.05, 37.0)])
+    self.watch._loading, self.watch._finder = True, StateFinder({"CO": [square], "WY": [square + (0, 4)]})
+    for name, value in {"sm": fake_sm, "params": self.params, "started": True, "ignition": True, "received_since_started": lambda service: True,
+                        "is_metric": False, "has_longitudinal_control": False, "has_icbm": True, "drive_tracker": DriveTracker(),
+                        "speed_sign": SpeedSign(), "slowdown": Slowdown(), "state_watch": self.watch, "drive_art": True, "state_lines": True,
+                        "_place_time": float("-inf"), "_was_live": False}.items():
+      self.patch(mock.patch.object(ui_state, name, value))
+    self.patch(mock.patch.object(ui_state_sp, "time", SimpleNamespace(monotonic=lambda: self.now)))
+    self.patch(mock.patch("openpilot.selfdrive.ui.sunnypilot.ui_state.latest_gps_source", lambda sm: self.gps))
+    self.gps: str | None = "gpsLocation"
+
+    self.messages["selfdriveState"].enabled = True
+    car = self.messages["carState"]
+    car.vEgo = car.vEgoCluster = 55 * MPH
+    car.vCruise = 55 * CV.MPH_TO_KPH
+    self.plan = self.messages["longitudinalPlanSP"]
+    self.plan.vTarget = 55 * MPH
+
+  def patch(self, patcher):
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
+  def run_for(self, seconds: float, step: float = 0.05):
+    for _ in range(round(seconds / step)):
+      self.now += step
+      ui_state._track_drive()
+
+  def curve(self):
+    self.plan.longitudinalPlanSource = PlanSource.sccVision
+    self.plan.vTarget = 38 * MPH
+
+  def test_sign(self):
+    resolver = self.plan.speedLimit.resolver
+    resolver.speedLimit, resolver.speedLimitValid, resolver.speedLimitOffset = 45 * MPH, True, 5 * MPH
+    self.run_for(0.1)
+    assert (ui_state.speed_sign.limit, ui_state.speed_sign.over) == (45, True)
+    resolver.speedLimit, resolver.speedLimitValid, resolver.speedLimitLast, resolver.speedLimitLastValid = 0, False, 45 * MPH, True
+    self.run_for(0.1)
+    assert (ui_state.speed_sign.limit, ui_state.speed_sign.known_now, ui_state.speed_sign.over) == (45, False, False)
+
+  def test_curve_note_on_both_kinds_of_cars(self):
+    self.curve()
+    for icbm, long in ((True, False), (False, True)):
+      with mock.patch.object(ui_state, "has_icbm", icbm), mock.patch.object(ui_state, "has_longitudinal_control", long):
+        ui_state.slowdown.clear()
+        self.run_for(1)
+        assert ui_state.slowdown.why == Why.CURVE
+
+  def test_no_note_unless_sunnypilot_has_the_speed(self):
+    self.curve()
+    with mock.patch.object(ui_state, "has_icbm", False):
+      self.run_for(1)
+      assert ui_state.slowdown.why is None
+    self.messages["selfdriveState"].enabled = False
+    self.run_for(1)
+    assert ui_state.slowdown.why is None
+    self.messages["selfdriveState"].enabled, self.messages["carState"].gasPressed = True, True
+    self.run_for(1)
+    assert ui_state.slowdown.why is None
+
+  def test_new_limit_note(self):
+    self.plan.speedLimit.assist.active = True
+    self.plan.speedLimit.resolver.speedLimitFinalLast = 55 * MPH
+    self.run_for(1)
+    assert ui_state.slowdown.why is None
+    self.plan.speedLimit.resolver.speedLimitFinalLast = 45 * MPH
+    self.run_for(1)
+    assert ui_state.slowdown.why == Why.LIMIT
+
+  def go(self, a: float, b: float, seconds: int = 60):
+    fix = self.messages["gpsLocation"]
+    fix.hasFix, fix.longitude, fix.horizontalAccuracy = True, -104.9, 3.0
+    for latitude in np.linspace(a, b, seconds):
+      fix.latitude = float(latitude)
+      self.run_for(1, 1.0)
+
+  def test_places_and_states(self):
+    self.go(40.95, 40.98)
+    self.go(40.98, 41.03, 120)
+    ui_state.ignition = ui_state.started = False
+    self.run_for(0.2)
+    drive = ui_state.drive_tracker.take_finished()
+    assert drive is not None and drive.new_states == ["CO", "WY"] and len(drive.places) > 50
+    for _ in range(100):  # saved on the side
+      if self.params.get("StatesVisited") == {"states": ["CO", "WY"]}:
+        break
+      time.sleep(0.01)
+    assert self.params.get("StatesVisited") == {"states": ["CO", "WY"]}
+
+  def test_switched_off_nothing_is_kept(self):
+    with mock.patch.object(ui_state, "drive_art", False), mock.patch.object(ui_state, "state_lines", False):
+      self.go(40.95, 41.03)
+      ui_state.ignition = ui_state.started = False
+      self.run_for(0.2)
+    drive = ui_state.drive_tracker.take_finished()
+    assert drive is not None and drive.places == [] and drive.new_states == [] and self.watch.visited == []
+
+  def test_without_gps(self):
+    self.gps = None
+    self.go(40.95, 41.03)
+    assert self.watch.current is None

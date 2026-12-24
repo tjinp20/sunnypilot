@@ -149,3 +149,37 @@ class TestDriveTracker(OpenpilotTestCase):
       assert abs(speeds.argmax() / len(speeds) - 0.5) < 0.05 and 29 < speeds.max() <= 30
       hard = np.flatnonzero(brakes > 3) / len(brakes)
       assert len(hard) and hard.min() > 0.66 and hard.max() < 0.76
+
+  def test_the_line_and_new_states_belong_to_one_drive(self):
+    self.run_for(5, speed=10.0)
+    for i in range(20):
+      self.tracker.add_place(self.now + i, 39.74 + 0.001 * i, -104.99, 5.0)
+    self.tracker.add_new_state("CO")
+    drive = self.park()
+    assert drive is not None and len(drive.places) == 20 and drive.new_states == ["CO"]
+    self.run_for(5, speed=10.0)
+    again = self.park()
+    assert again is not None and again.places == [] and again.new_states == []
+
+  def test_nothing_is_kept_without_a_drive(self):
+    self.tracker.add_place(self.now, 39.74, -104.99, 5.0)
+    self.tracker.add_new_state("CO")
+    self.run_for(5, speed=10.0)
+    drive = self.park()
+    assert drive is not None and drive.places == [] and drive.new_states == []
+
+  def test_places_are_never_printed(self):
+    assert "39.74" not in repr(Drive(places=[(39.74, -104.99)]))
+
+  def test_minutes_in_traffic(self):
+    def go(seconds: float, speed: float):
+      for _ in range(round(seconds / STEP)):
+        self.now += STEP
+        self.tracker.update(self.now, True, True, speed, speed, False, car_ahead=True)
+    go(60, 29.0)
+    go(300, 2.5)
+    go(20, 29.0)
+    drive = self.park()
+    assert drive is not None
+    np.testing.assert_allclose(drive.traffic, 300, atol=3)
+    assert self.tracker.traffic.seconds is None and self.tracker.traffic.cleared is None  # nothing left for the next drive

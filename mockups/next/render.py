@@ -29,18 +29,23 @@ def render(name: str, out: str):
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
   from openpilot.selfdrive.ui.mici.onroad import alert_renderer
   from openpilot.selfdrive.ui.sunnypilot import ui_state as ui_state_sp
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad import state_welcome
   from openpilot.selfdrive.ui.ui_state import ui_state
   from openpilot.system.ui.lib.application import gui_app
+  from openpilot.system.ui.sunnypilot.widgets import painted_pictures
   gui_app.init_window(f"next: {name}", fps=FPS)
-  from clips import CLIPS
+  import clips
+  import five
+  CLIPS = {**clips.CLIPS, **five.CLIPS}
   for key, value in CLIPS[name].params.items():
     Params().put_bool(key, value, block=True)
   ui_state.update_params()
 
   frame = 0
   vars(rl).update(get_frame_time=lambda: 1.0 / FPS, get_time=lambda: 100 + frame / FPS)
-  for module in (alert_renderer, ui_state_sp):  # the turn arrows blink, and the drive goes by, in video time
+  for module in (alert_renderer, ui_state_sp, state_welcome):  # the turn arrows blink, and the drive goes by, in video time
     vars(module)["time"] = SimpleNamespace(monotonic=rl.get_time)
+  painted_pictures.threading = SimpleNamespace(Thread=lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))  # wait for them
   clip = CLIPS[name]()
   clip.open()
   moment = clip.start

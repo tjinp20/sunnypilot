@@ -5,7 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 What the comma four shows when you park: the road slows to a stop while the sun goes down, then a recap of the drive.
-If the drive set a record it says so. Then comes your week, and how smooth the drive was.
+If the drive set a record it says so. Then comes the drive as a line of light, the states you had not been to before, your
+week, and how smooth the drive was.
 
 The pages turn by themselves and a tap turns them sooner. A tap on the last one goes home. Left alone it stays until the
 screen would have turned off anyway. Turning the car back on takes it away at once.
@@ -19,7 +20,8 @@ import raylib_nb as rl
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_art, my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesMap, star
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM as LOG_PARAM, Best, DriveLog, Record, Saved, Week
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import HARD_BRAKE, HARD_BRAKE_OVER, Drive
@@ -48,6 +50,7 @@ CAR_FONT_SIZES = (26, 22, 18)
 CAR_GAP = 24  # least space between the title and the car
 BAR_HEIGHT = 14
 BAR_TINT = mix(ORANGE, GOLD, 0.25)
+TRAFFIC_TINT = mix(ORANGE, GOLD, 0.35)
 VEIL = (4, 4, 14)
 CALM = (92, 214, 170)
 WEEKDAYS = tr_noop("MTWTFSS")  # one letter for each day, Monday first
@@ -105,15 +108,16 @@ def against_best_text(score: int, before: int | None) -> str:
   return trn("{n} point from your best", "{n} points from your best", before - score).format(n=before - score)
 
 
-def star(x: float, y: float, radius: float, tint: rl.Color) -> None:
-  points = [rl.Vector2(x + r * math.sin(math.pi * i / 5), y - r * math.cos(math.pi * i / 5))
-            for i in range(10) for r in (radius if i % 2 == 0 else radius * 0.45,)]
-  for a, b in zip(points, points[1:] + points[:1], strict=True):
-    fill([rl.Vector2(x, y), a, b], tint)
+def line_text(drive: Drive, is_metric: bool) -> str:
+  """27.0 miles, 38 minutes"""
+  (distance, unit), (duration, label), _ = stats(drive, is_metric)
+  return f"{distance} {unit}, {duration} {label}"
 
 
 class DriveGoodbye(Widget):
-  def __init__(self, drive: Drive, car: str, saved: Saved | None = None, smooth_score: bool = False):
+  def __init__(self, drive: Drive, car: str, saved: Saved | None = None, smooth_score: bool = False, art: bool = False,
+               visited: list[str] | None = None):
+    """visited is every state you have driven in until now. With None there is no page for the new ones."""
     super().__init__()
     self._drive = drive
     self._car = car
@@ -123,6 +127,15 @@ class DriveGoodbye(Widget):
     self._start = rl.get_time()
 
     self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
+    self._art = drive_art.DriveArt(drive.places) if art else None
+    drive.places.clear()  # from here on there is only the picture
+    self._art_page = -1
+    if self._art is not None and self._art.ready_to_show:
+      self._art_page = len(self._pages)
+      self._pages.append(self._render_art)
+    self._map = StatesMap(visited, drive.new_states) if visited and drive.new_states else None
+    if self._map is not None:
+      self._pages.append(self._render_states)
     if saved.week is not None:
       self._pages.append(lambda rect, t: self._render_week(rect, t, saved.week))
     if smooth_score:
@@ -142,6 +155,15 @@ class DriveGoodbye(Widget):
     super().show_event()
     self._start = rl.get_time()
     self._page, self._page_start = 0, self._start + SUNSET_SECONDS
+    for picture in (self._art, self._map):  # there is time to paint them while the sun goes down
+      if picture is not None:
+        picture.start()
+
+  def hide_event(self):
+    super().hide_event()
+    for picture in (self._art, self._map):
+      if picture is not None:
+        picture.clear()
 
   def _next_page(self):
     if self._page + 1 < len(self._pages):
@@ -158,6 +180,9 @@ class DriveGoodbye(Widget):
     super()._update_state()
     if ui_state.ignition:
       self._close()
+    elif self._page == self._art_page:  # nothing is left of it at the end, so it is never the one that stays
+      if rl.get_time() - self._page_start >= drive_art.SECONDS:
+        self._next_page()
     elif self._page + 1 < len(self._pages) and rl.get_time() - self._page_start >= PAGE_SECONDS:
       self._next_page()
 
@@ -226,6 +251,10 @@ class DriveGoodbye(Widget):
       x = LEFT + i * STAT_WIDTH
       self._text(value, x, 58 + (STAT_FONT_SIZES[0] - size) * 0.8 + drop, size, FontWeight.DISPLAY, up)
       self._text(label, x + 2, 124 + drop, 24, FontWeight.MEDIUM, 0.6 * up)
+    traffic = round(self._drive.traffic / 60)
+    if ui_state.traffic_timer and traffic > 0:
+      late = smooth((t - 1.6) / 0.5)
+      self._text(tr("{n} min in traffic").format(n=traffic), LEFT + STAT_WIDTH + 2, 148 + 6 * (1 - late), 20, FontWeight.SEMI_BOLD, late, TRAFFIC_TINT)
 
     y, full = 172 + drop, right - LEFT
     share = self._drive.steered_share
@@ -256,6 +285,18 @@ class DriveGoodbye(Widget):
     star(card.x + 34, card.y + 31, 15 * pop * up, color(GOLD, up))
     self._text(words, card.x + 62, card.y + 17, 27, FontWeight.SEMI_BOLD, up)
     self._text(value, card.x + card.width - 20, card.y + 17, 27, FontWeight.BOLD, up, GOLD, align=1.0)
+
+  def _render_art(self, rect: rl.Rectangle, t: float):
+    assert self._art is not None
+    self._art.draw(rect, t)
+    words = smooth((t - drive_art.DRAW) / 0.6) * (1 - smooth((t - drive_art.HOLD - 0.2) / 0.8))
+    if words > 0.01:
+      self._text(tr("Today's drive"), rect.width - LEFT, 176, 32, FontWeight.SEMI_BOLD, words, align=1.0)
+      self._text(line_text(self._drive, self._is_metric), rect.width - LEFT, 210, 21, FontWeight.MEDIUM, 0.66 * words, align=1.0)
+
+  def _render_states(self, rect: rl.Rectangle, t: float):
+    assert self._map is not None
+    self._map.draw(rect, t, tr("New state") if len(self._map.new) == 1 else tr("New states"))
 
   def _render_week(self, rect: rl.Rectangle, t: float, week: Week):
     count = smooth(t / 1.2)
@@ -364,4 +405,5 @@ def show_if_drive_ended(main: Widget) -> None:
   car = ""
   if CP is not None and rules.car_known(CP):
     car = rules.car_name(CP.carFingerprint, CP.brand, rules.load_platforms(), ui_state.params.get("CarPlatformBundle"))
-  gui_app.push_widget(DriveGoodbye(drive, car, saved, smooth_score=ui_state.smooth_score))
+  gui_app.push_widget(DriveGoodbye(drive, car, saved, smooth_score=ui_state.smooth_score, art=ui_state.drive_art,
+                                   visited=ui_state.state_watch.visited if ui_state.state_lines else None))

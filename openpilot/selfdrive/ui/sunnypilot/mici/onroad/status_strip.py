@@ -20,6 +20,10 @@ Each of these has its own switch, and each only changes the strip:
   a red light     how long you have been waiting, and a word when it turns green or the car ahead leaves
   after sunset    dimmer and warmer. Green stays green
   the road name   takes the place of the words next to the icons
+  the speed sign  the limit where you are, between your speed and the set speed. Amber when you are well over it
+  why it slowed   a word in place of the road name when sunnypilot slows down for a curve or a new limit
+  traffic         how long you have been in stop and go traffic, in the same place
+  a state line    the edge runs in the colors of the state you just drove into (the card is in state_welcome)
 
 The strip stands in for the side panel's steering wheel and following distance icons.
 The steering bar, the confidence dot and driver monitoring are not changed. While any other alert
@@ -31,6 +35,8 @@ and brings the stock side panel back. STATUS_STRIP=0 in the environment does the
 import math
 import os
 from collections.abc import Callable
+from enum import Enum
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -42,12 +48,15 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import ACCENT_STRENGTH, STALE_SECONDS, EdgeLight, SignalLight, SteeringLight, pulse
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 from openpilot.sunnypilot.selfdrive.ui.car_looks import car_look
+from openpilot.sunnypilot.selfdrive.ui.speed_notes import Why
+from openpilot.sunnypilot.selfdrive.ui.states import STATES
 from openpilot.sunnypilot.selfdrive.ui.stop_helper import Notice
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
-from openpilot.system.ui.sunnypilot.widgets.road_scene import WHITE as WHITE_RGB, clamp01, color, mix, smooth
+from openpilot.system.ui.sunnypilot.widgets.road_scene import WHITE as WHITE_RGB, clamp01, color, fill, mix, smooth
 from openpilot.system.ui.widgets import Widget
 
 ENABLED = os.getenv("STATUS_STRIP", "1") != "0"
@@ -60,6 +69,7 @@ MIN_GAP = 16  # least space between the readouts on the left and the items on th
 DIVIDER_GAP = 15
 DIVIDER_WIDTH = 2
 SET_LABEL_GAP = 8
+SIGN_W, SIGN_H, SIGN_GAP = 36, 42, 13
 ITEM_GAP = 18
 ICON_SIZE = 30
 ICON_TEXT_GAP = 8
@@ -73,6 +83,8 @@ NOTICE_FONT = 27
 ROAD_FONTS = (27, 24, 21)  # a long street name gets smaller before it gets cut
 ROAD_GAP = 22
 ROAD_MIN_WIDTH = 110
+NOTE_FONTS = (25, 23, 21, 19)
+NOTE_ICON, NOTE_ICON_GAP = 28, 9
 
 GREEN = rl.Color(0, 255, 64, 255)  # the stock engaged green
 WHITE = rl.Color(255, 255, 255, 230)
@@ -84,6 +96,9 @@ DIVIDER = rl.Color(255, 255, 255, 40)
 FILL = (10, 10, 12, 205)
 RIM = (255, 255, 255, 38)
 RIM_WIDTH = 1.5
+SIGN_PAPER, SIGN_INK, SIGN_AMBER = (246, 246, 242), (16, 16, 18), (255, 176, 46)
+SIGN_OLD = 0.5  # what is left of the sign while nothing confirms the limit
+CAR_GRAY, CAR_WINDOW, BRAKE_LIGHTS, CLEAR_LIGHTS = (190, 192, 198), (30, 34, 42), (255, 54, 44), (70, 226, 130)
 
 # after dark
 WARM = (255, 208, 164)
@@ -91,12 +106,23 @@ NIGHT_WHITE, NIGHT_GREEN, NIGHT_ACCENT, NIGHT_EDGE = 0.66, 0.62, 0.75, 0.5  # wh
 NIGHT_FILL, NIGHT_FILL_STRENGTH = (6, 4, 3), 0.45
 
 SWAP_SECONDS = 0.18  # to fade out, and as long again to fade in
+SIGN_FLIP_SECONDS, SIGN_TINT_SECONDS = 0.16, 0.35
+WELCOME_FLOWS = ((0.1, 0), (1.0, 1))  # seconds after the state line, and which of its two colors
+WELCOME_FLOW_SECONDS = 0.9
 ROAD_FOLD_SECONDS = 0.6
 ROAD_HOLD_SECONDS = 5.0  # the name can go missing for a moment at a junction
 WAIT_SHOWN_AFTER = 2.0  # seconds. A short stop is not a wait
 
 NOTICE_TEXT = {Notice.GREEN_LIGHT: tr_noop("Green light"), Notice.CAR_MOVED: tr_noop("Car moved")}
 LANE_CHANGE_PROMPTS = ('preLaneChangeLeft', 'preLaneChangeRight', 'laneChange')
+
+
+class Note(Enum):
+  """What can take the place of the road name for a while."""
+  CURVE = "curve"
+  LIMIT = "limit"
+  TRAFFIC = "traffic"
+  CLEAR = "clear"
 
 
 def enabled() -> bool:
@@ -118,14 +144,15 @@ def area_above(content: rl.Rectangle) -> rl.Rectangle:
   return rl.Rectangle(content.x, content.y, content.width, content.height - HEIGHT - INSET + 4)
 
 
-def fit(width: float, speed_w: float, set_label_w: float, set_speed_w: float, icons_w: float, words_w: float) -> tuple[bool, bool, bool]:
+def fit(width: float, speed_w: float, set_label_w: float, set_speed_w: float, icons_w: float, words_w: float,
+        middle_w: float = 2 * DIVIDER_GAP + DIVIDER_WIDTH) -> tuple[bool, bool, bool]:
   """
   What fits in a strip this wide, as (set speed label, item words, set speed).
   Your speed and the two status icons always show. The "MAX" label goes first, then the words, then the set speed.
   """
   for show_label, show_words in ((True, True), (False, True), (False, False)):
     need = 2 * PADDING + speed_w + MIN_GAP + icons_w
-    need += 2 * DIVIDER_GAP + DIVIDER_WIDTH + set_speed_w + (set_label_w + SET_LABEL_GAP if show_label else 0)
+    need += middle_w + set_speed_w + (set_label_w + SET_LABEL_GAP if show_label else 0)
     need += words_w if show_words else 0
     if need <= width:
       return show_label, show_words, True
@@ -200,6 +227,25 @@ def fit_road(name: str, room: float, measure: Callable[[str, int], float]) -> tu
   return name.rstrip() + "...", size
 
 
+def minutes_text(seconds: float) -> str:
+  minutes = max(1, int(seconds // 60))
+  return tr("{n} min").format(n=minutes) if minutes < 60 else f"{minutes // 60}:{minutes % 60:02d} h"
+
+
+def current_note() -> tuple[Note, str] | None:
+  """The one worth telling right now, with its words. A reason for slowing down goes first."""
+  slowdown, traffic = ui_state.slowdown, ui_state.drive_tracker.traffic
+  if ui_state.slow_notes and slowdown.why == Why.CURVE:
+    return Note.CURVE, tr("Curve ahead")
+  if ui_state.slow_notes and slowdown.why == Why.LIMIT and ui_state.speed_sign.limit is not None:
+    return Note.LIMIT, tr("New limit {n}").format(n=ui_state.speed_sign.limit)
+  if ui_state.traffic_timer and traffic.cleared is not None:
+    return Note.CLEAR, tr("Clear after {time}").format(time=minutes_text(traffic.cleared))
+  if ui_state.traffic_timer and traffic.seconds is not None:
+    return Note.TRAFFIC, tr("Traffic {time}").format(time=minutes_text(traffic.seconds))
+  return None
+
+
 class Swap:
   """One thing in one place: what is there fades out before the next one fades in."""
 
@@ -224,7 +270,7 @@ class Swap:
 
 
 class RoadName:
-  """The street name as the map gives it, once a second, without the moments it has none."""
+  """The street name as the map gives it, once a second, without the moments it has none. A note goes before the name."""
 
   def __init__(self):
     self.swap = Swap()
@@ -232,17 +278,84 @@ class RoadName:
     self._name = ""
     self._name_time = float("-inf")
 
-  def update(self, now: float, name: str, dt: float, jump: bool) -> None:
+  def forget(self) -> None:
+    self._name, self._name_time = "", float("-inf")
+
+  def update(self, now: float, name: str, dt: float, jump: bool, note: Note | None = None) -> None:
     if name:
       self._name, self._name_time = name, now
     elif now - self._name_time > ROAD_HOLD_SECONDS:
       self._name = ""
+    wanted = note or self._name
     if jump:
-      self.opened = 1.0 if self._name else 0.0
-      self.swap.jump(self._name)
+      self.opened = 1.0 if wanted else 0.0
+      self.swap.jump(wanted)
     else:
-      self.opened = clamp01(self.opened + (dt if self._name else -dt) / ROAD_FOLD_SECONDS)
-      self.swap.update(self._name, dt)
+      self.opened = clamp01(self.opened + (dt if wanted else -dt) / ROAD_FOLD_SECONDS)
+      self.swap.update(wanted, dt)
+
+
+class LimitSign:
+  """The speed limit sign. It turns over when the number changes, and turns amber when you are well over."""
+
+  def __init__(self):
+    self.there = 0.0  # 0 to 1: how far the divider between the two speeds has made way for it
+    self._limit: int | None = None
+    self._face = 1.0  # 0 while it is edge on
+    self._old = self._over = 0.0
+
+  def update(self, limit: int | None, known_now: bool, over: bool, dt: float, jump: bool) -> None:
+    fold = 1.0 if jump else dt / ROAD_FOLD_SECONDS
+    self.there = clamp01(self.there + (fold if limit is not None else -fold))
+    if limit is not None and limit != self._limit:
+      self._face = 0.0 if jump or self._limit is None or self.there < 0.1 else self._face - dt / SIGN_FLIP_SECONDS
+      if self._face <= 0:
+        self._limit, self._face = limit, 0.0
+    else:
+      self._face += dt / SIGN_FLIP_SECONDS
+    self._face = 1.0 if jump else clamp01(self._face)
+    tint = 1.0 if jump else dt / SIGN_TINT_SECONDS
+    self._over = clamp01(self._over + (tint if over else -tint))
+    self._old = clamp01(self._old + (-tint if known_now else tint))
+
+  def draw(self, font: rl.Font, x: float, mid: float, night: float) -> None:
+    alpha = smooth((self.there - 0.4) / 0.6) * (1 - (1 - SIGN_OLD) * self._old)
+    if alpha < 0.01 or self._limit is None:
+      return
+    ink = color(SIGN_INK, alpha)
+    box = rl.Rectangle(-SIGN_W / 2, -SIGN_H / 2, SIGN_W, SIGN_H)
+    rl.rl_push_matrix()
+    rl.rl_translatef(x + SIGN_W / 2, mid, 0)
+    rl.rl_scalef(max(0.06, math.sin(math.pi / 2 * self._face)), 1, 1)
+    rl.draw_rectangle_rounded(box, 0.24, 8, night_tone(color(mix(SIGN_PAPER, SIGN_AMBER, smooth(self._over)), alpha), night))
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(box.x + 2.5, box.y + 2.5, SIGN_W - 5, SIGN_H - 5), 0.2, 8, 1.5, ink)
+    number = str(self._limit)
+    for words, top, size in ((tr("LIMIT"), 6, 9), (number, 14, 25) if len(number) < 3 else (number, 17, 19)):
+      rl.draw_text_ex(font, words, rl.Vector2(-measure_text_cached(font, words, size).x / 2, box.y + top), size, 0, ink)
+    rl.rl_pop_matrix()
+
+
+def draw_note_icon(note: Note, x: float, mid: float, alpha: float, night: float) -> None:
+  def tint(rgb: tuple[int, int, int]) -> rl.Color:
+    return night_tone(color(rgb, alpha), night)
+
+  if note == Note.CURVE:  # an arrow that turns right
+    points = [rl.Vector2(x + 7, mid + 12), rl.Vector2(x + 7, mid + 4)]
+    points += [rl.Vector2(x + 17 - 10 * math.cos(a), mid + 4 - 10 * math.sin(a)) for a in [math.pi / 2 * i / 8 for i in range(1, 9)]]
+    for a, b in pairwise(points):
+      rl.draw_line_ex(a, b, 4.5, tint(SIGN_AMBER))
+    fill([rl.Vector2(x + 17, mid - 13), rl.Vector2(x + 17, mid + 1), rl.Vector2(x + 27, mid - 6)], tint(SIGN_AMBER))
+  elif note == Note.LIMIT:  # a sign with an arrow down
+    box = rl.Rectangle(x + 4, mid - 12, 20, 24)
+    rl.draw_rectangle_rounded(box, 0.24, 8, tint(SIGN_PAPER))
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(box.x + 2, box.y + 2, 16, 20), 0.2, 8, 1.2, color(SIGN_INK, alpha))
+    fill([rl.Vector2(x + 9, mid - 3), rl.Vector2(x + 14, mid + 6), rl.Vector2(x + 19, mid - 3)], color(SIGN_INK, alpha))
+  else:  # the back of a car, with its brake lights on until the road is clear
+    rl.draw_rectangle_rounded(rl.Rectangle(x + 5, mid - 11, 18, 14), 0.5, 8, tint(CAR_GRAY))
+    rl.draw_rectangle_rounded(rl.Rectangle(x + 8, mid - 8, 12, 7), 0.4, 8, color(CAR_WINDOW, alpha))
+    rl.draw_rectangle_rounded(rl.Rectangle(x + 1, mid - 2, 26, 11), 0.5, 8, tint(CAR_GRAY))
+    for left in (x + 3, x + 20):
+      rl.draw_rectangle_rounded(rl.Rectangle(left, mid + 1, 5, 4), 0.6, 6, tint(BRAKE_LIGHTS if note == Note.TRAFFIC else CLEAR_LIGHTS))
 
 
 class StatusStrip(Widget):
@@ -260,6 +373,10 @@ class StatusStrip(Widget):
     self._left = Swap()  # next to your speed: the set speed, the time you have been waiting, or a notice
     self._left.jump("set speed")
     self._road = RoadName()
+    self._note_words: dict[Note, str] = {}
+    self._sign = LimitSign()
+    self._sign_fits = True
+    self._side_edges: dict[tuple[int, int, int], EdgeLight] = {}  # one for each way, so both can be lit at once
     self._waited = 0.0
     self._last_render = float("-inf")
 
@@ -303,7 +420,16 @@ class StatusStrip(Widget):
       self._waited = helper.stopped  # stays while the timer fades out
 
     named = ui_state.road_name_toggle and ui_state.received_since_started('liveMapDataSP')
-    self._road.update(now, str(ui_state.sm['liveMapDataSP'].roadName).strip() if named else "", self._dt, jump or not ui_state.road_name_toggle)
+    if not ui_state.road_name_toggle:
+      self._road.forget()
+    note = current_note() if live else None
+    if note is not None:
+      self._note_words[note[0]] = note[1]  # stays while the note fades out
+    self._road.update(now, str(ui_state.sm['liveMapDataSP'].roadName).strip() if named else "", self._dt, jump, note[0] if note is not None else None)
+
+    sign = ui_state.speed_sign
+    shown = live and ui_state.speed_limit_sign and ui_state.speed_limit_mode != SpeedLimitMode.off
+    self._sign.update(sign.limit if shown and self._sign_fits else None, sign.known_now, sign.over, self._dt, jump)
 
   @staticmethod
   def _left_wanted() -> Any:
@@ -343,9 +469,28 @@ class StatusStrip(Widget):
       self._edge(rect).draw(rect.x, rect.y, tint, min(strength, 1.0), sweep)
     if beat > 0.02:
       self._edge(rect).draw_pulse(rect.x, rect.y, accent or WHITE_RGB, beat)
+    slowdown = ui_state.slowdown
+    if ui_state.slow_notes and slowdown.why is not None:
+      self._edge(rect).draw_pulse(rect.x, rect.y, accent or WHITE_RGB, 0.8 * pulse(slowdown.age) * (1 - 0.35 * night))
     progress = self._signal.progress(now)
     if progress is not None and sweep is None:  # one light at a time
       self._edge(rect).draw_flow(rect.x, rect.y, accent or WHITE_RGB, self._signal.side, progress, 1 - 0.35 * night)
+    elif self._signal.side == 0 and sweep is None:
+      self._draw_welcome(rect, night)
+
+  def _draw_welcome(self, rect: rl.Rectangle, night: float) -> None:
+    """From the middle to both sides, first in one of the state's colors and then in the other."""
+    watch = ui_state.state_watch
+    if not ui_state.state_lines or watch.welcome is None:
+      return
+    for begin, which in WELCOME_FLOWS:
+      progress = (watch.welcome_age - begin) / WELCOME_FLOW_SECONDS
+      if 0 <= progress < 1:
+        for side in (-1, 1):
+          key = (round(rect.width), round(rect.height), side)
+          if key not in self._side_edges:
+            self._side_edges[key] = EdgeLight(*key[:2])
+          self._side_edges[key].draw_flow(rect.x, rect.y, STATES[watch.welcome].colors[which], side, progress, 1 - 0.35 * night)
 
   def _items(self) -> tuple[tuple[rl.Texture, str, rl.Color, rl.Color], ...]:
     """Steering and speed, each as (icon, word, icon color, word color)."""
@@ -385,8 +530,19 @@ class StatusStrip(Widget):
     words_w = sum(ICON_TEXT_GAP + self._text_width(semi_bold, word, ITEM_FONT) for _, word, *_ in items)
     # lay out for the widest numbers this driver will see and for a set speed, so nothing rearranges at 100 or on engaging
     widest = "188" if ui_state.is_metric else "88"
-    show_label, show_words, show_set_speed = fit(rect.width, max(speed_w, self._text_width(bold, widest, SPEED_FONT)), max_label_w,
-                                                 max(set_speed_w, self._text_width(bold, widest, SET_SPEED_FONT)), icons_w, words_w)
+    sign = smooth(self._sign.there)
+    middle_w = 2 * DIVIDER_GAP + DIVIDER_WIDTH
+    signed_w = 2 * SIGN_GAP + SIGN_W
+
+    def fits(words_w: float, middle_w: float) -> tuple[bool, bool, bool]:
+      return fit(rect.width, max(speed_w, self._text_width(bold, widest, SPEED_FONT)), max_label_w,
+                 max(set_speed_w, self._text_width(bold, widest, SET_SPEED_FONT)), icons_w, words_w, middle_w)
+    self._sign_fits = fits(0, signed_w)[2]  # the set speed goes before the sign
+    middle_w += (signed_w - middle_w) * sign
+    show_label, show_words, show_set_speed = fits(words_w, middle_w)
+    named = self._road.opened > 0 and bool(self._road.swap.shown)
+    if named:  # the words are not there, so the label can be
+      show_label = fits(0, middle_w)[0]
 
     mid = rect.y + rect.height / 2
     x = rect.x + PADDING
@@ -398,7 +554,8 @@ class StatusStrip(Widget):
     # left: your speed, then the set speed. While you wait at a light, for how long, and what sunnypilot noticed
     text(bold, self._speed_text, x, mid - 25, SPEED_FONT, TEXT)
     divider_x = x + speed_w + DIVIDER_GAP
-    x = divider_x + DIVIDER_WIDTH + DIVIDER_GAP
+    self._sign.draw(bold, x + speed_w + SIGN_GAP, mid, night)
+    x += speed_w + middle_w
     left, left_alpha = self._left.shown, smooth(self._left.alpha)
     if left == "set speed":
       alpha = set_speed_alpha * left_alpha if show_set_speed else 0.0
@@ -407,17 +564,16 @@ class StatusStrip(Widget):
       alpha = left_alpha if x + width <= icons_left - MIN_GAP else 0.0
       show_words = show_words and x + width <= icons_left - words_w - MIN_GAP
     if alpha > 1e-2:
-      rl.draw_rectangle(round(divider_x), round(mid - 14), DIVIDER_WIDTH, 28, night_tone(_faded(DIVIDER, alpha), night))
+      rl.draw_rectangle(round(divider_x), round(mid - 14), DIVIDER_WIDTH, 28, night_tone(_faded(DIVIDER, alpha * (1 - sign)), night))
 
     if left == "set speed":
       # a long street name takes the room of the "MAX" label
-      named = self._road.opened > 0 and bool(self._road.swap.shown)
       without = x + (set_speed_w if self._cruise_set else 0) + ROAD_GAP
-      tight = named and self._text_width(semi_bold, self._road.swap.shown, ROAD_FONTS[0]) > icons_left - ROAD_GAP - without - max_label_w - SET_LABEL_GAP
-      label = self._max_label_filter.update(0.0 if tight else 1.0) if show_label else 0.0
+      tight = named and self._middle_width() > icons_left - ROAD_GAP - without - max_label_w - SET_LABEL_GAP
+      label = self._max_label_filter.update(0.0 if tight or not show_label else 1.0)
       if alpha > 1e-2:
         if label > 0.01:
-          text(semi_bold, max_label, x, mid - 6, SET_LABEL_FONT, _faded(TEXT_SOFT, alpha * label))
+          text(semi_bold, max_label, x, mid - 6, SET_LABEL_FONT, _faded(TEXT_SOFT, alpha * smooth(2 * label - 1)))
           x += (max_label_w + SET_LABEL_GAP) * label
         text(bold, self._set_speed_text, x, mid - 19, SET_SPEED_FONT, _faded(TEXT, alpha))
         x += set_speed_w
@@ -445,11 +601,27 @@ class StatusStrip(Widget):
 
     road = self._road.swap
     if road.shown and opened > 0.4:
-      name, size = fit_road(road.shown, road_room, lambda words, size: self._text_width(semi_bold, words, size))
       a = smooth(road.alpha)
       slide = 16 * (1 - a) * (1 if road.arriving else -1)
-      left_edge = icons_left - ROAD_GAP - road_room + (road_room - self._text_width(semi_bold, name, size)) / 2
-      text(semi_bold, name, left_edge, mid - 0.6 * size + slide, size, _faded(TEXT, a * smooth((opened - 0.4) / 0.6)))
+      a *= smooth((opened - 0.4) / 0.6)
+      left_edge = icons_left - ROAD_GAP - road_room
+      if isinstance(road.shown, Note):
+        name, extra = self._note_words.get(road.shown, ""), NOTE_ICON + NOTE_ICON_GAP
+        size = next((size for size in NOTE_FONTS if extra + self._text_width(semi_bold, name, size) <= road_room), NOTE_FONTS[-1])
+        left_edge += max(0.0, road_room - extra - self._text_width(semi_bold, name, size)) / 2
+        draw_note_icon(road.shown, left_edge, mid + slide, a, night)
+        left_edge += extra
+      else:
+        name, size = fit_road(road.shown, road_room, lambda words, size: self._text_width(semi_bold, words, size))
+        left_edge += (road_room - self._text_width(semi_bold, name, size)) / 2
+      text(semi_bold, name, left_edge, mid - 0.6 * size + slide, size, _faded(TEXT, a))
+
+  def _middle_width(self) -> float:
+    """What the road name or the note would like to have."""
+    shown = self._road.swap.shown
+    if isinstance(shown, Note):
+      return NOTE_ICON + NOTE_ICON_GAP + self._text_width(self._font_semi_bold, self._note_words.get(shown, ""), NOTE_FONTS[0])
+    return self._text_width(self._font_semi_bold, shown, ROAD_FONTS[0])
 
   def _draw_timer(self, x: float, mid: float, alpha: float, night: float) -> None:
     """A small clock whose hand goes round once a minute."""

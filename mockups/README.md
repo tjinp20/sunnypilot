@@ -189,6 +189,25 @@ monitoring.
     for c in $(python mockups/next/video.py names); do python mockups/next/render.py $c frames/$c; done
     python mockups/next/video.py frames
 
+## Five after that, now built too
+
+Same pages for the switches, and the same rule: no warning, steering or driver monitoring changes, and nothing here sets a
+speed. The clips are in `next/five.py`; add `five` after `names` or `frames` above to get them.
+
+1. Speed limit sign (`SpeedLimitSign`): takes the place of the divider between the two speeds. Amber when you are over the limit
+   by more than your own offset (at least 5 mph or 10 km/h), and dim while the limit is only the last one it saw. It shows
+   what the speed limit setting works out, from the car's camera or from the map.
+2. Why did it slow down (`SlowdownNotes`): "Curve ahead" or "New limit 45" in place of the road name, from the planner's own
+   reason. Only while sunnypilot has the speed. See `speed_notes.py` in `openpilot/sunnypilot/selfdrive/ui/`.
+3. State lines (`StateWelcome`): `states.py` finds the state you are in from the GPS, offline, and a card and the edge of the
+   strip welcome you. Any alert goes first. A map after a drive that added one, and any time on the "my car" page.
+   The list (`StatesVisited`) stays on the device: not in the driving logs or the backup, and sunnylink cannot read it.
+   The outlines are made by `openpilot/sunnypilot/tools/states_outline.py` from a public domain map.
+4. Traffic timer (`TrafficTimer`): `traffic.py` tells stop and go on a fast road from lights and slow streets. It takes about
+   two minutes to be sure, then counts from where it began. The total is in the recap.
+5. Drive art (`DriveArt`): the drive as one line of light after the recap, turned until it lies flat, with no map under it.
+   `route_line.py` keeps the places in memory only, and they are gone once the line is painted.
+
 ## Gentle sounds
 
 Not a screen either, but you can listen to it. The "soft sounds" switch on the "my car"

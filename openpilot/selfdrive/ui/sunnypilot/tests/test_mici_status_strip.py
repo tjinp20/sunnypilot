@@ -16,8 +16,9 @@ from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.mici.onroad import status
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import GREEN, WHITE, OFF, TEXT, RoadName, StatusStrip, Swap
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import GREEN, WHITE, OFF, TEXT, LimitSign, Note, RoadName, StatusStrip, Swap
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.sunnypilot.selfdrive.ui.speed_notes import Why
 from openpilot.sunnypilot.selfdrive.ui.stop_helper import Notice
 
 CONTENT = rl.Rectangle(0, 0, 536, 240)
@@ -98,6 +99,12 @@ class TestMiciStatusStrip(OpenpilotTestCase):
     assert fit(base + set_speed + label + words_w - 1) == (False, True, True)
     assert fit(base + set_speed + words_w - 1) == (False, False, True)
     assert fit(base + set_speed - 1) == (False, False, False)
+
+    # the sign between the two speeds takes more room than the divider
+    signed = 2 * status_strip.SIGN_GAP + status_strip.SIGN_W
+    need = base + signed + set_speed_w
+    assert status_strip.fit(need, speed_w, label_w, set_speed_w, icons_w, 0, signed)[2]
+    assert not status_strip.fit(need - 1, speed_w, label_w, set_speed_w, icons_w, 0, signed)[2] and fit(need - 1)[2]
 
   def test_strip_stays_inside_the_view_below_the_hud(self):
     strip = status_strip.strip_rect(CONTENT)
@@ -198,6 +205,61 @@ class TestMiciStatusStrip(OpenpilotTestCase):
         road.update(now, name, 1 / 60, jump=False)
       assert road.swap.shown == shown
     assert road.opened == 0  # and the words are back
+
+  def test_a_note_takes_the_place_of_the_road_name_for_a_while(self):
+    road, now = RoadName(), 0.0
+    for note, seconds, shown in ((None, 2, "Main St"), (Note.CURVE, 2, Note.CURVE), (None, 2, "Main St")):
+      for _ in range(seconds * 60):
+        now += 1 / 60
+        road.update(now, "Main St", 1 / 60, jump=False, note=note)
+      assert road.swap.shown == shown and road.opened == 1.0
+
+  def test_a_note_shows_without_road_names_too(self):
+    road, now = RoadName(), 0.0
+    for note, opened in ((Note.TRAFFIC, 1.0), (None, 0.0)):
+      for _ in range(120):
+        now += 1 / 60
+        road.update(now, "", 1 / 60, jump=False, note=note)
+      assert road.opened == opened
+
+  def test_one_note_at_a_time(self):
+    slowdown = SimpleNamespace(why=None)
+    traffic = SimpleNamespace(seconds=None, cleared=None)
+    with (mock.patch.object(ui_state, 'slowdown', slowdown), mock.patch.object(ui_state, 'drive_tracker', SimpleNamespace(traffic=traffic)),
+          mock.patch.object(ui_state, 'speed_sign', SimpleNamespace(limit=45))):
+      assert status_strip.current_note() is None
+      traffic.seconds = 14 * 60 + 50
+      assert status_strip.current_note() == (Note.TRAFFIC, "Traffic 14 min")
+      slowdown.why = Why.LIMIT
+      assert status_strip.current_note() == (Note.LIMIT, "New limit 45")
+      slowdown.why = Why.CURVE
+      assert status_strip.current_note() == (Note.CURVE, "Curve ahead")
+      with mock.patch.object(ui_state, 'slow_notes', False):
+        assert status_strip.current_note() == (Note.TRAFFIC, "Traffic 14 min")
+        with mock.patch.object(ui_state, 'traffic_timer', False):
+          assert status_strip.current_note() is None
+      slowdown.why, traffic.seconds, traffic.cleared = None, None, 75 * 60
+      assert status_strip.current_note() == (Note.CLEAR, "Clear after 1:15 h")
+
+  def test_sign_turns_over_to_a_new_number(self):
+    sign, seen = LimitSign(), []
+    sign.update(45, True, False, 0, jump=True)
+    assert (sign._limit, sign._face, sign.there) == (45, 1.0, 1.0)
+    for _ in range(40):
+      sign.update(35, True, False, 1 / 60, jump=False)
+      seen.append((sign._limit, sign._face))
+    faces = [face for _, face in seen]
+    turn = faces.index(min(faces))
+    assert {limit for limit, _ in seen[:turn]} == {45} and {limit for limit, _ in seen[turn:]} == {35} and faces[-1] == 1.0
+
+  def test_sign_comes_and_goes(self):
+    sign = LimitSign()
+    sign.update(45, True, False, 0, jump=True)
+    for _ in range(60):
+      sign.update(None, False, False, 1 / 60, jump=False)
+    assert sign.there == 0 and sign._limit == 45  # still the old number while it fades
+    sign.update(65, True, False, 1 / 60, jump=False)
+    assert sign._limit == 65  # and never the old one again
 
   def test_what_shows_next_to_your_speed(self):
     helper = SimpleNamespace(notice=None, stopped=None, notice_age=0.0)

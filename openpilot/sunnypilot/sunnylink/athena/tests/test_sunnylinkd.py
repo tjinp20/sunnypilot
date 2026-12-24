@@ -82,13 +82,14 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
 
   def test_drive_log_stays_on_the_device(self, mocker):
     params = mocker.patch.object(sunnylinkd, "Params").return_value
-    params.all_keys.return_value = [b"SunnylinkEnabled", b"DriveLog"]
+    params.all_keys.return_value = [b"SunnylinkEnabled", b"DriveLog", b"StatesVisited"]
     mocker.patch.object(sunnylinkd, "get_param_as_byte", return_value=b"1")
     assert sunnylinkd.getParamsAllKeys() == ["SunnylinkEnabled"]
-    assert "DriveLog" not in sunnylinkd.getParams(["SunnylinkEnabled", "DriveLog"])["params"]
+    shared = sunnylinkd.getParams(["SunnylinkEnabled", "DriveLog", "StatesVisited"])["params"]
+    assert "DriveLog" not in shared and "StatesVisited" not in shared
 
   def test_saveParams_leaves_the_drive_log_alone(self):
-    sunnylinkd.saveParams({"DriveLog": "e30=", "SpeedLimitOffset": "5"})
+    sunnylinkd.saveParams({"DriveLog": "e30=", "StatesVisited": "e30=", "SpeedLimitOffset": "5"})
     assert [p[0] for p in self.saved_params] == ["SpeedLimitOffset"]
 
   def test_toggleLogUpload_survives_session_process(self):

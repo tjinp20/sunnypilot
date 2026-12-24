@@ -66,8 +66,13 @@ CARD_NAMES = {
   "GreenLightAlert": "red-light-helper",
   "NightStrip": "night-strip",
   "RoadNameToggle": "road-name",
+  "SpeedLimitSign": "limit-sign",
+  "SlowdownNotes": "why-it-slows",
+  "TrafficTimer": "traffic-timer",
   "DriveRecords": "records",
   "SmoothScore": "smooth-score",
+  "DriveArt": "drive-art",
+  "StateWelcome": "state-lines",
   "CarOnRoad": "your-car",
   "SeasonScenes": "seasons",
   # the cards that open a sub-page, by group

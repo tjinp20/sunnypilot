@@ -4,7 +4,8 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Adds up one drive while it happens, for the recap on the comma four when you park.
+Adds up one drive while it happens, for the recap on the comma four when you park. The line of the drive is part of that,
+and like the rest of it, it is gone once the recap has been shown (see route_line.py).
 
 A drive runs from the first time openpilot starts until the ignition goes off. A restart of the driving processes in
 between, which some settings ask for, is part of the same drive. The numbers live in the UI process until the recap has
@@ -14,6 +15,8 @@ import math
 from dataclasses import dataclass, field
 
 from openpilot.cereal import log
+from openpilot.sunnypilot.selfdrive.ui.route_line import Place, RouteRecorder
+from openpilot.sunnypilot.selfdrive.ui.traffic import TrafficWatch
 
 AlertStatus = log.SelfdriveState.AlertStatus
 
@@ -42,6 +45,9 @@ class Drive:
   hard_brakes: int = 0
   roughness: float = 0.0  # what went over the comfortable push, squared and added up
   line: list[tuple[float, float]] = field(default_factory=list)  # the drive as a line: speed, and the hardest braking at each point, m/s and m/s^2
+  traffic: float = 0.0  # seconds in stop and go traffic
+  places: list[Place] = field(default_factory=list, repr=False)  # where it went. Only in memory, and never printed
+  new_states: list[str] = field(default_factory=list)  # the ones you had not driven in before
 
   @property
   def steered_share(self) -> float:
@@ -92,16 +98,23 @@ class DriveTracker:
     self._line = SpeedLine([])
     self._stretch = 0.0
     self._braking_hard = False
+    self._route = RouteRecorder([])
+    self.traffic = TrafficWatch()
 
   def update(self, now: float, ignition: bool, started: bool, speed: float, shown_speed: float, steering: bool,
-             alert_type: str = "", alert_status: int = AlertStatus.normal, accel: float = 0.0) -> None:
-    """Call this often. speed is the car's real speed and shown_speed the one on its dashboard, both in m/s. accel is in m/s^2."""
+             alert_type: str = "", alert_status: int = AlertStatus.normal, accel: float = 0.0, car_ahead: bool = False,
+             speed_limit: float = 0.0) -> None:
+    """
+    Call this often. speed is the car's real speed and shown_speed the one on its dashboard, both in m/s. accel is in m/s^2.
+    speed_limit is the one that counts here, 0 when it is not known.
+    """
     step = 0.0 if self._last_update is None else min(max(now - self._last_update, 0.0), MAX_STEP)
     self._last_update = now
 
     if not ignition:
       if self._drive is not None:
         self._finished, self._drive = self._drive, None
+        self.traffic = TrafficWatch()
       return
 
     if self._drive is None:
@@ -112,6 +125,8 @@ class DriveTracker:
       self._last_alert, self._last_alert_time = "", float("-inf")
       self._line = SpeedLine(self._drive.line)
       self._stretch, self._braking_hard = 0.0, False
+      self._route = RouteRecorder(self._drive.places)
+      self.traffic = TrafficWatch()
       step = 0.0
 
     drive = self._drive
@@ -138,11 +153,22 @@ class DriveTracker:
       self._braking_hard = True
       drive.hard_brakes += 1
     self._line.add(step, max(speed, 0.0), max(-push, 0.0))
+    self.traffic.update(now, step, max(speed, 0.0), car_ahead, speed_limit)
+    drive.traffic = self.traffic.total
 
     if asks_for_something(alert_type, alert_status):
       if alert_type != self._last_alert or now - self._last_alert_time > ALERT_GAP:
         drive.alerts += 1
       self._last_alert, self._last_alert_time = alert_type, now
+
+  def add_place(self, now: float, latitude: float, longitude: float, accuracy: float) -> None:
+    """Where the car is, every second or so. For the picture of the line, and nothing else."""
+    if self._drive is not None:
+      self._route.add(now, latitude, longitude, accuracy)
+
+  def add_new_state(self, code: str) -> None:
+    if self._drive is not None:
+      self._drive.new_states.append(code)
 
   def take_finished(self) -> Drive | None:
     """The drive that just ended, once."""
