@@ -18,4 +18,23 @@ Open one in a window instead:
 
     WINDOWED=1 python mockups/home/render.py clock
 
-Rendering needs the Mac's display to be awake.
+## Driving screen
+
+- `driving/screens.py`: today's screen and the three options (Speed, Night, Status strip)
+- `driving/scene.py`: the sample drive (messages the real widgets read) and the painted road
+- `driving/render.py`: renders every screen into `driving/out/` in one run
+- `driving/sheet.py`: stacks the stills into `driving/out/driving-screen-options.png`
+
+The lane lines, path, steering bar, confidence dot, driver monitoring icon, and side
+panel icons are the real widgets. There is no camera footage on a Mac, so the road is
+a drawing, projected with the UI's own camera math so it lines up with the real overlays.
+Two sample cars are included because they behave differently: a Corolla, where
+sunnypilot controls steering and speed, and a CR-V Hybrid, where it steers and Honda's
+own cruise keeps the speed.
+
+    python mockups/driving/render.py
+    python mockups/driving/sheet.py
+
+## Notes
+
+Rendering needs the Mac's display to be awake (`caffeinate -u -t 120 &` wakes it).

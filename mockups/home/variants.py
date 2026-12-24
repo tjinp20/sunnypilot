@@ -38,7 +38,7 @@ class HomeSample:
   weekday: str = "Wednesday"
   date: str = "December 23"
   greeting: str = "Good evening"
-  car: str = "Hyundai Ioniq 5"
+  car: str = "Honda CR-V Hybrid"
   week_miles: int = 212
   week_drives: int = 14
   storage_free: int = 62
