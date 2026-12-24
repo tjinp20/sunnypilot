@@ -6,6 +6,8 @@ Render one home screen mockup through the real comma four UI and save it as a PN
 
 Run with WINDOWED=1 to open it in a window instead (close the window to quit).
 """
+import datetime
+import json
 import os
 import sys
 
@@ -18,12 +20,12 @@ os.environ.setdefault("SCALE", "1")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import raylib_nb as rl  # noqa: E402
-from PIL import Image  # noqa: E402
+import raylib_nb as rl
+from PIL import Image
 
-from openpilot.common.params import Params  # noqa: E402
-from openpilot.common.prefix import OpenpilotPrefix  # noqa: E402
-from openpilot.common.version import terms_version, training_version, terms_version_sp, sunnylink_consent_version  # noqa: E402
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.common.version import terms_version, training_version, terms_version_sp, sunnylink_consent_version
 
 FPS = 60
 SETTLE_FRAMES = 180  # let the stock wake animation finish before the still is taken
@@ -41,13 +43,49 @@ def setup_state():
   params.put("GitCommitDate", "'1798000000 2026-12-23 00:00:00 +0000'", block=True)
 
 
+# The welcome home screen as built, not a mockup: (car platform, local hour, offroad alerts, always offroad)
+WELCOME = {
+  "welcome": ("TOYOTA_COROLLA_TSS2", 18.5, 0, False),
+  "welcome-crv-morning": ("HONDA_CRV_6G", 8.0, 0, False),
+  "welcome-afternoon": ("TOYOTA_COROLLA_TSS2", 14.0, 0, False),
+  "welcome-attention": ("HONDA_CRV_6G", 18.5, 2, False),
+  "welcome-always-offroad": ("TOYOTA_COROLLA_TSS2", 8.0, 0, True),
+  "welcome-new-device": (None, None, 0, False),  # no car detected and no GPS position yet
+}
+
+
+def longitude_for(hour: float) -> float:
+  """A longitude where it is about this hour right now. The screen works out local time from the last GPS position."""
+  now = datetime.datetime.now(datetime.UTC)
+  offset = (round(hour - (now.hour + now.minute / 60)) + 12) % 24 - 12
+  return offset * 15.0
+
+
+def build_welcome(variant: str):
+  from opendbc.car.car_helpers import interfaces
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home_welcome import MiciHomeWelcome
+
+  platform, hour, alerts, always_offroad = WELCOME[variant]
+  params = Params()
+  if platform is not None:
+    params.put("CarParamsPersistent", interfaces[platform].get_non_essential_params(platform).to_bytes(), block=True)
+  if hour is not None:
+    params.put("LastGPSPositionFused", json.dumps({"latitude": 39.0, "longitude": longitude_for(hour)}), block=True)
+  params.put_bool("OffroadMode", always_offroad, block=True)
+  ui_state.update_params()
+  return MiciHomeWelcome(), alerts
+
+
 def build(variant: str):
   from openpilot.system.ui.lib.application import gui_app
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
   import variants
 
   alerts = 1
-  if variant == "current":
+  if variant in WELCOME:
+    widget, alerts = build_welcome(variant)
+  elif variant == "current":
     widget = MiciHomeLayoutSP()
   elif variant == "clock":
     widget = variants.HomeClock()
@@ -60,7 +98,7 @@ def build(variant: str):
   else:
     sys.exit(f"unknown variant: {variant}")
 
-  if variant == "greeting-attention":
+  if variant in ("greeting-attention", "welcome-attention"):
     icon = gui_app.texture("icons_mici/offroad_alerts/orange_warning.png", 64, 64)
   else:
     icon = gui_app.texture("icons_mici/offroad_alerts/green_wheel.png", 64, 64)

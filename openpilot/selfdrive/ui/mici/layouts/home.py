@@ -248,6 +248,10 @@ class MiciHomeLayout(Widget):
       self._wake_pending = False
       self._wake_start = rl.get_time()
 
+    self._render_header()
+    self._render_footer()
+
+  def _render_header(self):
     # TODO: why is there extra space here to get it to be flush?
     text_pos = rl.Vector2(self.rect.x - 2 + HOME_PADDING, self.rect.y - 16)
     title_progress = self._wake_progress(*WAKE_TITLE[:2])
@@ -284,6 +288,7 @@ class MiciHomeLayout(Widget):
       version_h = self._date_label.font_size * (1 if release_branch else 2) + 7
       self._fade_in(rl.Rectangle(self.rect.x, version_y, self.rect.width, version_h), version_progress)
 
+  def _render_footer(self):
     # ***** Center-aligned bottom section icons *****
     usb_connected = ui_state.usb_connected
     usb_unknown = ui_state.usb_unknown

@@ -18,6 +18,30 @@ Open one in a window instead:
 
     WINDOWED=1 python mockups/home/render.py clock
 
+### The welcome home screen, as built
+
+Option 3 (Greeting) is now the real home screen:
+`openpilot/selfdrive/ui/sunnypilot/mici/layouts/home_welcome.py`. It greets you, names the car
+the device last detected, and says in one line whether anything needs a look:
+
+- green, "Ready to drive": a car is known, no offroad alerts, always offroad is off
+- amber, "2 things need a look": offroad alerts are waiting. A tap on the line opens them
+- amber, "Always offroad is on": sunnypilot will not start with the car
+- grey, "Start your car to set up": the device has not detected a car yet
+
+The status icons, the alerts pill, the taps and the wake animation are the stock ones. The
+version and branch are no longer on the home screen. They are still under settings, software.
+
+The device keeps no time zone, so the time of day comes from the longitude of its last GPS
+position (morning from 4, afternoon from 12, evening from 5). That can be an hour off around
+those times. With no position, or before the clock is set, it says "Welcome back".
+
+The names starting with `welcome` photograph the real screen, not a mockup, and `sheet.py`
+stacks them into `home/out/welcome-built.png`:
+
+    python mockups/home/render.py welcome mockups/home/out/welcome.png
+    python mockups/home/render.py welcome-attention mockups/home/out/welcome-attention.png
+
 ## Driving screen
 
 - `driving/screens.py`: today's screen and the three options (Speed, Night, Status strip)
@@ -34,6 +58,98 @@ own cruise keeps the speed.
 
     python mockups/driving/render.py
     python mockups/driving/sheet.py
+
+### The status strip, as built
+
+Option 3 is now part of the real driving screen
+(`openpilot/selfdrive/ui/sunnypilot/mici/onroad/status_strip.py`, wired into
+`openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py`). The screens named
+`real...` in `driving/screens.py` are that real screen, not a mockup, in the
+situations that change it: engaged, not engaged, overriding, steering only,
+alerts, navigation, and metric units. `driving/sheet.py` stacks them into
+`driving/out/status-strip-built.png`.
+
+Render only some screens by naming them:
+
+    python mockups/driving/render.py real real-crv real-alert
+
+The strip is on by default. The "status strip" switch at the end of the "my car" page
+(the `StatusStrip` setting) turns it off and brings back the stock side panel, and the
+stills here are taken through that same switch. While an alert shows, the screen goes back
+to the stock layout on its own, so alerts look exactly as they do without the strip.
+
+## "My car" settings page
+
+The comma four menu has a "my car" page (`openpilot/selfdrive/ui/sunnypilot/mici/layouts/my_car.py`,
+with its rules in `my_car_rules.py`). It names the detected car, says what sunnypilot
+controls in it, and offers only the driving settings that apply to that car. The last
+three cards are there for every car: "quiet mode", "soft sounds" and the "status strip"
+switch for the driving screen.
+
+Quiet mode is sunnypilot's own setting (`QuietMode`), which the comma four menu did not
+show. It mutes the engage, disengage and refuse chimes, one time prompts, and the first
+"pay attention" chime. Every warning that repeats until you act still plays, and the
+driver monitoring timings are not changed.
+
+### Driving options
+
+Three cards on the page open a sub-page each (`my_car_driving.py`, rules in
+`my_car_driving_rules.py`). Every setting on them is sunnypilot's own and was already
+in the big screen menu. The comma four menu just had no switch for it. Each one follows
+the big screen's rule for when it shows and when it can be changed, or a stricter one.
+
+- "mads options", right after "mads": what steering does when you brake (remain active,
+  pause, disengage), whether cruise and steering engage together, and whether the main
+  cruise button turns MADS on and off. Car off and MADS on, as on the big screen.
+- "lane change": auto lane change (off, nudge, nudgeless, or a wait of 0.5 to 3 s), "road
+  edge", and "pause on blinker" with its speed. A car that reports blind spots also gets
+  "blind spot wait". Going from a nudge to a mode that needs none asks for a slide first,
+  and the mode cannot be changed while engaged. Those two are stricter than the big screen.
+- "cruise steps": how much a short and a long press of the speed buttons change the set
+  speed. Only where sunnypilot owns the set speed: on the CR-V once ICBM is on. Not on
+  the Corolla, whose own cruise computer keeps the speed.
+
+Left out on purpose: the speed limit modes, neural network steering, and map based
+smart cruise.
+
+- `settings/render.py`: photographs the real page for a Corolla and a CR-V Hybrid, parked,
+  driving, and with each slide to confirm open, into `settings/out/` (one `sheet-...png` per
+  scene). Scenes such as `mads-options`, `lane-change`, `lane-change-modes` and
+  `crv-icbm-cruise-steps` open the sub-pages the same way a tap does.
+
+    python mockups/settings/render.py
+    python mockups/settings/render.py corolla crv
+
+## Gentle sounds
+
+Not a screen either, but you can listen to it. The "soft sounds" switch on the "my car"
+page (the `GentleSounds` setting, on by default) makes the everyday chimes softer:
+`openpilot/sunnypilot/selfdrive/ui/gentle_sounds.py` takes each stock chime, lets every note
+fade in instead of starting at once, and plays it at half the level. The notes and their
+timing do not change.
+
+It only touches the sounds that quiet mode is allowed to mute: engage, disengage, refuse, the
+one time prompts and the first "pay attention" chime. The warnings that repeat until you act
+(driver distracted, take control, the critical ones) play exactly as stock.
+
+- `sounds/render.py`: writes before and after samples with the real sound code into
+  `sounds/out/`. Each file plays the stock chime, then the gentle one.
+  `gentle-sounds-before-after.wav` plays all seven pairs in a row.
+
+    python mockups/sounds/render.py
+
+## Per-car memory
+
+Not a screen, so there is nothing to render. When the detected car changes,
+`openpilot/sunnypilot/selfdrive/car/per_car_memory.py` stashes the calibration and learned
+steering values of the car you left and brings back the ones for the car you are in.
+
+## Tests
+
+The repo's own runner works for all three. `SCALE=1` keeps the UI from opening a
+throwaway window that can crash on a Mac.
+
+    SCALE=1 python tools/test_runner.py openpilot/selfdrive/ui/sunnypilot/tests openpilot/sunnypilot/selfdrive/car/tests/test_per_car_memory.py
 
 ## Notes
 

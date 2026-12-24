@@ -1,0 +1,204 @@
+"""
+Copyright (c) 2021-, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+"""
+from unittest import mock
+
+from openpilot.cereal import log
+from openpilot.common.params import Params
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car, my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Lock
+from openpilot.selfdrive.ui.sunnypilot.tests.test_mici_my_car_rules import COROLLA, CRV, TOYOTA_PAGE, car_params, ui_flags
+from openpilot.selfdrive.selfdrived.events import EVENTS, ET
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
+
+AudibleAlert = log.SelfdriveState.AudibleAlert
+EventName = log.OnroadEvent.EventName
+
+
+class FakeToggle:
+  def __init__(self):
+    self.checked = False
+    self.value = ""
+
+  def set_checked(self, checked: bool):
+    self.checked = checked
+
+  def get_value(self) -> str:
+    return self.value
+
+  def set_value(self, value: str):
+    self.value = value
+
+
+class TestMyCarPage(OpenpilotTestCase):
+  """The page itself, without a window: its widgets are stand-ins, its logic and the params are real."""
+
+  def open_page(self, platform: str, *, engaged: bool = False, offroad: bool = True):
+    self.params = Params()
+    self.params.put_bool(rules.MADS, True, block=True)
+    CP, CP_SP = car_params(platform)
+    has_long, has_icbm = ui_flags(CP, CP_SP, {})
+
+    self.pushed = []
+    patchers = (
+      mock.patch.object(ui_state, "params", self.params),
+      mock.patch.object(ui_state, "CP", CP),
+      mock.patch.object(ui_state, "CP_SP", CP_SP),
+      mock.patch.object(ui_state, "has_longitudinal_control", has_long),
+      mock.patch.object(ui_state, "has_icbm", has_icbm),
+      mock.patch.object(ui_state, "update_params", lambda: None),
+      mock.patch.object(ui_state, "is_offroad", lambda: offroad),
+      mock.patch.object(type(ui_state), "engaged", new_callable=mock.PropertyMock, return_value=engaged),
+      mock.patch.object(my_car.rl, "get_time", lambda: 0.0),
+      mock.patch.object(my_car.gui_app, "push_widget", self.pushed.append),
+      mock.patch.object(my_car, "BigConfirmationDialog", lambda title, icon, confirm_callback: (title, confirm_callback)),
+    )
+    for patcher in patchers:
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+    page = object.__new__(my_car.MyCarLayoutMici)
+    page._platforms = {}
+    page._offers = {}
+    page._last_sync = 0.0
+    page._slide_icon = None
+    page._info = mock.Mock()
+    page._toggles = {key: FakeToggle() for key in rules.SETTING_KEYS}
+    page._device_toggles = {switch.param: FakeToggle() for switch in my_car.DEVICE_SWITCHES}
+    page._groups = {}
+    page._group_cards = {group: FakeToggle() for group in my_car.driving.Group}
+    page._sync()
+    return page
+
+  def test_page_offers_the_cars_toggles(self):
+    corolla = self.open_page(COROLLA)
+    assert list(corolla._offers) == TOYOTA_PAGE
+    assert corolla._toggles[rules.MADS].checked
+    corolla._info.set_info.assert_called_with("toyota corolla tss2", "sunnypilot steers and controls speed")
+
+    crv = self.open_page(CRV)
+    assert list(crv._offers) == [rules.MADS, rules.ICBM]
+    crv._info.set_info.assert_called_with("honda crv 6g", "sunnypilot steers. honda cruise keeps your speed.")
+
+  def test_status_strip_switch(self):
+    for platform in (COROLLA, CRV):
+      page = self.open_page(platform)
+      toggle = page._device_toggles[my_car.STRIP_PARAM]
+      assert toggle.checked  # on unless turned off
+      page._on_device_switch(my_car.STRIP_PARAM, False)
+      assert not self.params.get_bool(my_car.STRIP_PARAM)
+      page._sync()
+      assert not toggle.checked
+      page._on_device_switch(my_car.STRIP_PARAM, True)
+      page._sync()
+      assert toggle.checked
+
+  def test_quiet_mode_switch_drives_the_real_sound_rules(self):
+    page = self.open_page(CRV)
+    toggle = page._device_toggles[my_car.QUIET_PARAM]
+    assert not toggle.checked  # off unless turned on
+
+    chimes = (AudibleAlert.engage, AudibleAlert.disengage, AudibleAlert.refuse, AudibleAlert.prompt, AudibleAlert.preAlert)
+    warnings = (AudibleAlert.promptRepeat, AudibleAlert.promptDistracted, AudibleAlert.warningSoft,
+                AudibleAlert.warningImmediateSystem, AudibleAlert.warningImmediateUser)
+
+    sounds = QuietMode()  # what the sound process uses to decide
+    assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
+
+    page._on_device_switch(my_car.QUIET_PARAM, True)
+    page._sync()
+    assert toggle.checked
+    sounds = QuietMode()
+    assert not any(sounds.should_play_sound(alert) for alert in chimes)
+    assert all(sounds.should_play_sound(alert) for alert in warnings)  # nothing that repeats until you act is ever muted
+
+    page._on_device_switch(my_car.QUIET_PARAM, False)
+    sounds = QuietMode()
+    assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
+
+  def test_gentle_sounds_switch(self):
+    page = self.open_page(COROLLA)
+    toggle = page._device_toggles[my_car.GENTLE_PARAM]
+    assert toggle.checked  # on unless turned off
+    page._on_device_switch(my_car.GENTLE_PARAM, False)
+    assert not self.params.get_bool(my_car.GENTLE_PARAM)
+    page._sync()
+    assert not toggle.checked
+    assert [switch.param for switch in my_car.DEVICE_SWITCHES] == [my_car.QUIET_PARAM, my_car.GENTLE_PARAM, my_car.STRIP_PARAM]
+
+  def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
+    # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched
+    stages = [EVENTS[name][ET.PERMANENT].audible_alert for name in
+              (EventName.driverDistracted1, EventName.driverDistracted2, EventName.driverDistracted3)]
+    assert stages == [AudibleAlert.preAlert, AudibleAlert.promptDistracted, AudibleAlert.warningImmediateUser]
+    page = self.open_page(CRV)
+    page._on_device_switch(my_car.QUIET_PARAM, True)
+    assert [QuietMode().should_play_sound(alert) for alert in stages] == [False, True, True]
+
+  def test_plain_toggle_writes_at_once(self):
+    page = self.open_page(COROLLA)
+    page._on_request(rules.MADS, False)
+    assert not self.pushed
+    assert not self.params.get_bool(rules.MADS)
+    assert not page._toggles[rules.MADS].checked
+
+  def test_alpha_toggle_waits_for_the_slide(self):
+    page = self.open_page(COROLLA)
+    page._on_request(rules.TOYOTA_SNG, True)
+    assert len(self.pushed) == 1
+    assert not self.params.get_bool(rules.TOYOTA_SNG)  # nothing changes until the slide
+
+    title, confirm = self.pushed[0]
+    assert title == "slide to try stop and go"
+    confirm()
+    assert self.params.get_bool(rules.TOYOTA_SNG)
+    assert self.params.get_bool("OnroadCycleRequested")
+    assert page._toggles[rules.TOYOTA_SNG].checked
+
+    # turning it off again asks nothing
+    page._on_request(rules.TOYOTA_SNG, False)
+    assert len(self.pushed) == 1
+    assert not self.params.get_bool(rules.TOYOTA_SNG)
+
+  def test_factory_cruise_turns_off_and_locks_the_rest(self):
+    page = self.open_page(COROLLA)
+    for key in (rules.TOYOTA_SNG, rules.TOYOTA_TSS2_SMOOTH):
+      self.params.put_bool(key, True, block=True)
+
+    page._on_request(rules.TOYOTA_STOCK_LONG, True)
+    self.pushed[0][1]()  # the slide
+    assert self.params.get_bool(rules.TOYOTA_STOCK_LONG)
+    for key in (rules.TOYOTA_SNG, rules.TOYOTA_TSS2_SMOOTH):
+      assert not self.params.get_bool(key)
+      assert page._offers[key].lock == Lock.NO_SP_LONG
+      assert page._toggles[key].value == "no speed control"
+
+  def test_locked_toggle_ignores_taps(self):
+    page = self.open_page(COROLLA, engaged=True, offroad=False)
+    assert page._toggles[rules.MADS].value == "car must be off"
+    assert page._toggles[rules.TOYOTA_SNG].value == "disengage first"
+
+    page._on_request(rules.MADS, False)
+    page._on_request(rules.TOYOTA_SNG, True)
+    assert not self.pushed
+    assert self.params.get_bool(rules.MADS)
+    assert not self.params.get_bool(rules.TOYOTA_SNG)
+
+  def test_engaging_during_the_slide_cancels_the_change(self):
+    page = self.open_page(COROLLA)
+    page._on_request(rules.TOYOTA_SNG, True)
+    with mock.patch.object(type(ui_state), "engaged", new_callable=mock.PropertyMock, return_value=True):
+      self.pushed[0][1]()  # the slide lands after sunnypilot engaged
+    assert not self.params.get_bool(rules.TOYOTA_SNG)
+
+  def test_every_setting_has_its_text(self):
+    assert set(my_car.TEXT) == set(rules.SETTING_KEYS)
+    for key, text in my_car.TEXT.items():
+      assert bool(text.confirm) == (key in rules.CONFIRM_KEYS), key
+      for line in (text.title, text.hint, text.confirm):
+        assert line == line.lower(), line

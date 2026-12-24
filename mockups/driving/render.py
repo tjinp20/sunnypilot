@@ -21,13 +21,13 @@ os.environ.setdefault("SCALE", "1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import raylib_nb as rl  # noqa: E402
-from PIL import Image  # noqa: E402
+import raylib_nb as rl
+from PIL import Image
 
-from openpilot.cereal import messaging  # noqa: E402
-from openpilot.common.params import Params  # noqa: E402
-from openpilot.common.prefix import OpenpilotPrefix  # noqa: E402
-from openpilot.common.version import terms_version, training_version, terms_version_sp, sunnylink_consent_version  # noqa: E402
+from openpilot.cereal import messaging
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.common.version import terms_version, training_version, terms_version_sp, sunnylink_consent_version
 
 FPS = 60
 SETTLE_FRAMES = 240  # 4 s: long enough for the stock set speed flash to fade and the path to settle
@@ -74,7 +74,10 @@ def main():
       def show(self, name: str):
         if self.view is not None:
           self.view.close()
-        cls, self.drive = screens.SCREENS[name]
+        cls, self.drive, strip_on = screens.SCREENS[name]
+        # through the real switch from the "my car" page, so the stills show what it does
+        ui_state.params.put_bool("StatusStrip", strip_on, block=True)
+        ui_state.update_params()
         # the UI learns this from the car's saved parameters, which a Mac does not have
         ui_state.has_longitudinal_control = self.drive.sp_controls_speed
         self.view = cls(self.drive)
@@ -98,6 +101,8 @@ def main():
       scene.publish(pm, stage.drive)
       ui_state.update()
       ui_state.has_longitudinal_control = stage.drive.sp_controls_speed
+      ui_state.navigation_enabled = ui_state.nav_destination_set = stage.drive.navigation
+      ui_state.is_metric = stage.drive.metric
       frame += 1
       if WINDOWED or frame - shot_start < SETTLE_FRAMES:
         continue
