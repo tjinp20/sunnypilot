@@ -13,8 +13,9 @@ from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
 
 if gui_app.sunnypilot_ui():
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import show_if_drive_ended
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP as MiciHomeLayout
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home_welcome import MiciHomeWelcome as MiciHomeLayout
 
 ONROAD_DELAY = 2.5  # seconds
 GREET_IGNITION_OFF_TIME = 60 * 60  # greet again when the car turns on after being off this long
@@ -115,6 +116,9 @@ class MiciMainLayout(Scroller):
       else:
         self._onroad_time_delay = None
         self._scroll_to(self._home_layout)
+
+    if gui_app.sunnypilot_ui():
+      show_if_drive_ended(self)
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:

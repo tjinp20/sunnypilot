@@ -157,6 +157,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BlinkerPauseLateralControl", {PERSISTENT | BACKUP, INT, "0"}},
     {"Brightness", {PERSISTENT | BACKUP, INT, "0"}},
     {"CarList", {PERSISTENT, JSON}},
+    {"CarOnRoad", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: your car on the road behind the home screen
+    {"CarLooks", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a color on the status strip and an engage chime for each known car
     {"CarParamsSP", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BYTES}},
     {"CarParamsSPCache", {CLEAR_ON_MANAGER_START, BYTES}},
     {"CarParamsSPPersistent", {PERSISTENT, BYTES}},
@@ -168,8 +170,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CustomAccShortPressIncrement", {PERSISTENT | BACKUP, INT, "1"}},
     {"DeviceBootMode", {PERSISTENT | BACKUP, INT, "0"}},
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
+    {"DriveArt", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the line of the drive as light after you park. Never saved
+    {"DriveLog", {PERSISTENT | DONT_LOG, JSON}},  // comma four: daily totals and bests for the drive recap. No places, and it never leaves the device
+    {"DriveRecap", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the sunset and the recap of the drive when you park
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
+    {"DriveRecords", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: keep DriveLog, and show records and the week after a drive
+    {"EngageGlow", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: light along the status strip when steering turns on or off
+    {"GapMeter", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: how many seconds you are behind the car ahead
+    {"GentleSounds", {PERSISTENT | BACKUP, BOOL, "1"}},  // everyday chimes fade in and play at half level. repeating warnings stay stock
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -178,6 +187,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"IsDevelopmentBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"IsReleaseSpBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"LastGPSPositionFused", {PERSISTENT, STRING}},
+    {"LaneChangeLight", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: light along the status strip to the side you signal
     {"LeadDepartAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"MaxTimeOffroad", {PERSISTENT | BACKUP, INT, "1800"}},
     {"ModelRunnerTypeCache", {CLEAR_ON_ONROAD_TRANSITION, INT}},
@@ -197,7 +207,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ScreenSaverTimeout", {PERSISTENT | BACKUP, INT, "300"}},
     {"ShowAdvancedControls", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ShowTurnSignals", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"NightStrip", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a dimmer, warmer status strip after sunset
+    {"SeasonScenes", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: seasons on the loading screen and screensaver, and the real moon
+    {"SlowdownNotes", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: why the car slowed down, in the status strip
+    {"SmoothScore", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: how gentle the braking and pulling away were, after a drive
     {"StandstillTimer", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"StatesVisited", {PERSISTENT | DONT_LOG, JSON}},  // comma four: the states you have driven in. It never leaves the device
+    {"StateWelcome", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a welcome when you drive into another state, and the map of them
+    {"StatusStrip", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four driving screen: status strip instead of the side panel
+    {"TrafficTimer", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: how long you have been in stop and go traffic
     {"TrueVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // MADS params
@@ -286,6 +304,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SpeedLimitMode", {PERSISTENT | BACKUP, INT, "1"}},
     {"SpeedLimitOffsetType", {PERSISTENT | BACKUP, INT, "0"}},
     {"SpeedLimitPolicy", {PERSISTENT | BACKUP, INT, "3"}},
+    {"SpeedLimitSign", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the speed limit in the status strip
     {"SpeedLimitValueOffset", {PERSISTENT | BACKUP, INT, "0"}},
 
     // Smart Cruise Control

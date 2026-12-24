@@ -1,3 +1,45 @@
+# Comma four screens on sunnypilot
+
+This branch is regular sunnypilot with a different look for the **comma four**. The original sunnypilot README is below.
+
+> **This is a test version, and you use it at your own risk.** It was made for two personal cars and shared because people asked.
+> It has been tested on a computer, but this branch has not been driven yet. Keep your eyes on the road and your hands ready, like
+> with any driver assistance.
+
+### What is different
+- **Driving screen:** the camera fills the screen, with your speed, the speed limit and the set speed in a strip along the bottom, and the road name if you turn it on
+- **Gap meter:** how many seconds you are behind the car ahead, when that is less than 1.8
+- **Home screen:** a greeting, your car's name and the real sky for the time of day
+- **After a drive:** a recap, and the line of the drive drawn as light
+- **Loading screen:** a sunrise that changes with the seasons
+- **Sounds:** softer engage, disengage and refuse chimes and one time prompts
+
+Most parts have their own switch under settings, my car, and most of those start switched on, soft sounds included. The home screen and the
+sunrise have no switch.
+
+### What is not different
+Steering, gas and brakes, car support, the safety code and driver monitoring are sunnypilot's own, without changes. Every "pay attention"
+sound and every warning that repeats until you act is the stock one.
+
+### What it remembers
+Your daily drive totals and the list of states you have driven in are kept on the comma. This branch does not send them to sunnylink and
+keeps them out of the backups and the drive logs. Switch off records, smoothness and state lines to stop adding to them. What sunnypilot itself logs
+and uploads is unchanged, see User Data below.
+
+### Good to know
+- Only for the comma four. On a comma 3 or 3X the screens stay stock and only the chimes change, so there is no reason to install it there.
+- Only the 2023 Honda CR-V and the Toyota Corolla have their own color, chime and picture. Other cars get the plain look.
+
+### Install, and how to go back
+1. Write down the address of the software you use now, so you can go back to it.
+2. On the comma, uninstall the current software. During the setup, choose custom software.
+3. Type `account/c4-screens`, with the name of the GitHub account this page belongs to in place of `account`.
+4. Leave it plugged in. The first start takes much longer than usual, because the comma builds the software itself.
+
+To go back, uninstall again and type the address you wrote down.
+
+---
+
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
 
 ## 🌞 What is sunnypilot?
