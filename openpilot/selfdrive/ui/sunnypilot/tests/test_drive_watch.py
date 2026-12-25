@@ -126,6 +126,38 @@ class TestDriveWatch(OpenpilotTestCase):
       fix.latitude = float(latitude)
       self.run_for(1, 1.0)
 
+  def test_when_it_looks_for_the_shot_of_the_day(self):
+    watch, frame = mock.Mock(), object()
+    self.patch(mock.patch.object(ui_state, "shot_watch", watch))
+    self.patch(mock.patch.object(ui_state, "sun", -1.0))
+    self.patch(mock.patch.object(ui_state, "drive_shots", True))
+    self.patch(mock.patch.object(ui_state, "_was_on", False))
+    self.run_for(10)
+    watch.start_drive.assert_called_once()
+    ui_state.look_at_road(frame)
+    (now, seen, sun, distance), _ = watch.look.call_args
+    assert (now, seen, sun) == (self.now, frame, -1.0) and 200 < distance < 260
+
+    car = self.messages["carState"]
+    for change in ({"vEgo": 0.0}, {"vEgo": 0.0, "standstill": True, "gearShifter": "park"}):
+      for name, value in change.items():
+        setattr(car, name, value)
+      self.run_for(1)
+      ui_state.look_at_road(frame)
+    car.vEgo = 20.0
+    car.standstill = False
+    self.run_for(1)
+    with mock.patch.object(ui_state, "drive_shots", False):
+      ui_state.look_at_road(frame)
+    assert watch.look.call_count == 1
+
+    ui_state.ignition = ui_state.started = False
+    self.run_for(1)
+    assert watch.start_drive.call_count == 1  # the recap still needs it
+    ui_state.ignition = ui_state.started = True
+    self.run_for(1)
+    assert watch.start_drive.call_count == 2
+
   def test_electric_miles_of_the_hybrid(self):
     self.messages["carParams"].carFingerprint = "HONDA_CRV_6G"
     self.run_for(20)

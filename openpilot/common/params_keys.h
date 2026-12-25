@@ -318,6 +318,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DriveArt", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the line of the drive as light after you park. Never saved
     {"DriveLog", {PERSISTENT | DONT_LOG, JSON}},  // comma four: daily totals and bests for the drive recap. No places, and it never leaves the device
     {"DriveRecap", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the sunset and the recap of the drive when you park
+    {"DriveShots", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: save the best looking road picture of a drive. On the device only
     {"ElectricGlow", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: a bright status strip while a hybrid drives with its engine off
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},

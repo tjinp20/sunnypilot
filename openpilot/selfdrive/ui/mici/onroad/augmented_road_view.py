@@ -276,6 +276,8 @@ class AugmentedRoadView(CameraView):
 
     # Render the base camera view
     super()._render(self._content_rect)
+    if self.frame is not None and self.stream_type == NARROW_ROAD_CAM and alert_to_render is None:
+      ui_state.look_at_road(self.frame)
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)

@@ -14,9 +14,11 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, SettingDescriptionDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_driving as driving
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import shots_page
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Control, Lock
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPage, count_text
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.drive_shot import saved_shots
 from openpilot.sunnypilot.selfdrive.ui.home_place import HOME_METERS
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place, meters_between
 from openpilot.system.ui.lib.application import gui_app, MousePos
@@ -114,6 +116,7 @@ TRAFFIC_PARAM = "TrafficTimer"
 GAP_PARAM = "GapMeter"
 STATES_PARAM = "StateWelcome"
 ART_PARAM = "DriveArt"
+SHOTS_PARAM = "DriveShots"
 ELECTRIC_PARAM = "ElectricGlow"
 HOME_WELCOME_PARAM = "HomeWelcome"
 
@@ -192,6 +195,9 @@ LOOK_SWITCHES = (
   DeviceSwitch(ART_PARAM, tr_noop("drive art"), tr_noop("after a drive"),
                tr_noop("Draws the drive as one line of light after the recap, with no map and no street names, and then it is gone. " +
                        "Where you went is never saved for it. Needs drive recap.")),
+  DeviceSwitch(SHOTS_PARAM, tr_noop("shot of the day"), tr_noop("after a drive"),
+               tr_noop("Saves the best looking picture the road camera saw on a drive, like a sunset, and shows it after the recap. " +
+                       "Dark or dull drives have none. The pictures are on this device only, and the newest 60 are kept.")),
   DeviceSwitch(STATES_PARAM, tr_noop("state lines"), tr_noop("welcome to..."),
                tr_noop("A welcome in the state's colors when you drive into another one, and a map of all the ones you have driven in. " +
                        "Works without the internet. The list is saved on this device only.")),
@@ -401,12 +407,16 @@ class MyCarLayoutMici(NavScroller):
     self._states_page = StatesPage()
     self._states_card = driving.ValueCard(tr("your states"), "", lambda: gui_app.push_widget(self._states_page))
     self._states_card.set_visible(lambda: ui_state.state_lines and bool(ui_state.state_watch.visited))
+    self._shots = 0  # how many there are
+    self._shots_page = shots_page.ShotsPage()
+    self._shots_card = driving.ValueCard(tr("your shots"), "", lambda: gui_app.push_widget(self._shots_page))
+    self._shots_card.set_visible(lambda: self._shots > 0 and (ui_state.parked or not ui_state.started))  # not something to look at on the road
 
     # the MADS options sit right after MADS, the other two groups after the car's own toggles
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._home_card, self._states_card])
+                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._home_card, self._states_card, self._shots_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -436,6 +446,10 @@ class MyCarLayoutMici(NavScroller):
     states = count_text(len(ui_state.state_watch.visited))
     if self._states_card.get_value() != states:
       self._states_card.set_value(states)
+    self._shots = len(saved_shots())
+    shots = shots_page.count_text(self._shots)
+    if self._shots_card.get_value() != shots:
+      self._shots_card.set_value(shots)
 
     home = tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)
     if self._home_card.get_value() != home:

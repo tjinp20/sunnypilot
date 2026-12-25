@@ -5,8 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 What the comma four shows when you park: the road slows to a stop while the sun goes down, then a recap of the drive.
-If the drive set a record it says so. Then comes the drive as a line of light, the states you had not been to before, your
-week, and how smooth the drive was.
+If the drive set a record it says so. Then come the best looking picture of the road, the drive as a line of light, the states
+you had not been to before, your week, and how smooth the drive was.
 
 It comes up in park with the car still on, because without constant power the device goes off together with the car. If it
 did not get the chance there, it comes up when the car goes off.
@@ -26,9 +26,10 @@ from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_art, my_car_rules as rules
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_art, my_car_rules as rules, shots_page
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesMap, star
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.drive_shot import Album, Shot
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM as LOG_PARAM, Best, DriveLog, Record, Saved, Week
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import HARD_BRAKE, HARD_BRAKE_OVER, Drive
 from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_time
@@ -128,6 +129,10 @@ def electric_text(drive: Drive, is_metric: bool) -> str:
   return tr("{n} km electric").format(n=distance) if is_metric else tr("{n} mi electric").format(n=distance)
 
 
+def into_drive_text(shot: Shot, is_metric: bool) -> str:
+  return tr("{distance} in").format(distance=" ".join(distance_text(shot.distance, is_metric)))
+
+
 def line_text(drive: Drive, is_metric: bool) -> str:
   """27.0 miles, 38 minutes"""
   (distance, unit), (duration, label), _ = stats(drive, is_metric)
@@ -138,10 +143,10 @@ class DriveGoodbye(Widget):
   VEIL_STRENGTH = 0.66  # how much darker it gets behind the pages
 
   def __init__(self, drive: Drive, car: str, saved: Saved | None = None, smooth_score: bool = False, art: bool = False,
-               visited: list[str] | None = None, pace: float = 1.0):
+               visited: list[str] | None = None, pace: float = 1.0, shot: Shot | None = None):
     """
     visited is every state you have driven in until now. With None there is no page for the new ones. pace is how fast the
-    sun goes down.
+    sun goes down. shot is the shot of the day, None when there was nothing worth keeping.
     """
     super().__init__()
     self._drive = drive
@@ -154,6 +159,11 @@ class DriveGoodbye(Widget):
     self._start = rl.get_time()
 
     self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
+    self._shot, self._shot_view = shot, shots_page.ShotView(shot) if shot is not None else None
+    self._shot_page = -1
+    if self._shot_view is not None:
+      self._shot_page = len(self._pages)
+      self._pages.append(self._render_shot)
     self._art = drive_art.DriveArt(drive.places) if art else None
     drive.places.clear()  # from here on there is only the picture
     self._art_page = -1
@@ -167,7 +177,7 @@ class DriveGoodbye(Widget):
       self._pages.append(lambda rect, t: self._render_week(rect, t, saved.week))
     if smooth_score:
       self._pages.append(self._render_smooth)
-    self._page = 0
+    self._page = self._page_before = 0
     self._page_start = self._start + self._opening
 
   @property
@@ -184,19 +194,28 @@ class DriveGoodbye(Widget):
     super().show_event()
     self._start = rl.get_time()
     self._page, self._page_start = 0, self._start + self._opening
-    for picture in (self._art, self._map):  # there is time to paint them while the sun goes down
+    for picture in (self._shot_view, self._art, self._map):  # there is time to paint them while the sun goes down
       if picture is not None:
         picture.start()
 
   def hide_event(self):
     super().hide_event()
-    for picture in (self._art, self._map):
+    for picture in (self._shot_view, self._art, self._map):
       if picture is not None:
         picture.clear()
 
+  @property
+  def _page_after(self) -> int | None:
+    """None on the last one. A picture that is not there is left out."""
+    after = self._page + 1
+    if after == self._shot_page and self._shot_view is not None and not self._shot_view.ready:
+      after += 1
+    return after if after < len(self._pages) else None
+
   def _next_page(self):
-    if self._page + 1 < len(self._pages):
-      self._page += 1
+    after = self._page_after
+    if after is not None:
+      self._page_before, self._page = self._page, after
       self._page_start = rl.get_time()
     else:
       self._close()
@@ -212,7 +231,7 @@ class DriveGoodbye(Widget):
     elif self._page == self._art_page:  # nothing is left of it at the end, so it is never the one that stays
       if rl.get_time() - self._page_start >= drive_art.SECONDS:
         self._next_page()
-    elif self._page + 1 < len(self._pages) and rl.get_time() - self._page_start >= PAGE_SECONDS:
+    elif self._page_after is not None and rl.get_time() - self._page_start >= (shots_page.SECONDS if self._page == self._shot_page else PAGE_SECONDS):
       self._next_page()
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
@@ -256,7 +275,7 @@ class DriveGoodbye(Widget):
     """The page you are on. The one before it slides out to the left."""
     arrived = smooth(t / SLIDE_SECONDS) if self._page > 0 else 1.0
     if arrived < 1:
-      self._shifted(-rect.width * arrived, lambda: self._pages[self._page - 1](rect, 60.0))
+      self._shifted(-rect.width * arrived, lambda: self._pages[self._page_before](rect, 60.0))
     # it starts counting up once most of it is in view
     self._shifted(rect.width * (1 - arrived), lambda: self._pages[self._page](rect, t - (0.4 if self._page > 0 else 0.0)))
 
@@ -319,6 +338,10 @@ class DriveGoodbye(Widget):
     star(card.x + 34, card.y + 31, 15 * pop * up, color(GOLD, up))
     self._text(words, card.x + 62, card.y + 17, 27, FontWeight.SEMI_BOLD, up)
     self._text(value, card.x + card.width - 20, card.y + 17, 27, FontWeight.BOLD, up, GOLD, align=1.0)
+
+  def _render_shot(self, rect: rl.Rectangle, t: float):
+    assert self._shot is not None and self._shot_view is not None
+    self._shot_view.draw(rect, t, into_drive_text(self._shot, self._is_metric))
 
   def _render_art(self, rect: rl.Rectangle, t: float):
     assert self._art is not None
@@ -415,7 +438,8 @@ class DriveEnd:
     self._main = main
     self._log_before: Any = None  # what the device remembered before this drive
     self._shown = 0.0  # meters. How long this drive was the last time there was a recap of it
-    self._waiting: tuple[Drive, Saved | None, bool] | None = None  # the last one is whether you are home
+    self._waiting: tuple[Drive, Saved | None, bool, Shot | None] | None = None  # the bool is whether you are home
+    self._album = Album()
 
   def update(self) -> None:
     """Called every frame."""
@@ -425,17 +449,19 @@ class DriveEnd:
     if self._waiting is not None:
       self._show(*self._waiting)
 
-  def _arrived(self, drive: Drive) -> tuple[Drive, Saved | None, bool] | None:
+  def _arrived(self, drive: Drive) -> tuple[Drive, Saved | None, bool, Shot | None] | None:
     if not drive.again:
       self._log_before, self._shown = None, 0.0
     if ui_state.is_body or not worth_showing(drive):
       return None
     saved = self._save(drive)
+    shot = ui_state.shot_watch.best if ui_state.drive_shots else None
+    self._album.keep(shot, drive.again)
     home = ui_state.home_welcome and ui_state.whereabouts.at(ui_state.home, drive.distance)
     # moving the car to another spot is no reason for another recap
-    return (drive, saved, home) if ui_state.drive_recap and drive.distance >= self._shown + MIN_DISTANCE else None
+    return (drive, saved, home, shot) if ui_state.drive_recap and drive.distance >= self._shown + MIN_DISTANCE else None
 
-  def _show(self, drive: Drive, saved: Saved | None, home: bool) -> None:
+  def _show(self, drive: Drive, saved: Saved | None, home: bool, shot: Shot | None) -> None:
     if ui_state.ignition and ui_state.parked and not clear_in_park():
       return  # after the alert
     self._waiting = None
@@ -447,7 +473,7 @@ class DriveEnd:
     car, platform = "", str(CP.carFingerprint) if CP is not None else ""
     if CP is not None and rules.car_known(CP):
       car = rules.car_name(CP.carFingerprint, CP.brand, rules.load_platforms(), ui_state.params.get("CarPlatformBundle"))
-    pages: dict[str, Any] = {"smooth_score": ui_state.smooth_score, "art": ui_state.drive_art,
+    pages: dict[str, Any] = {"smooth_score": ui_state.smooth_score, "art": ui_state.drive_art, "shot": shot,
                              "visited": ui_state.state_watch.visited if ui_state.state_lines else None}
     if home:
       from openpilot.selfdrive.ui.sunnypilot.mici.layouts.welcome_home import WelcomeHome  # it is built on this one

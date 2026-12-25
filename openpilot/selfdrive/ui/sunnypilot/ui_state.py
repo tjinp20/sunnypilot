@@ -8,6 +8,7 @@ import datetime
 import time
 from collections.abc import Callable
 from enum import Enum
+from typing import Any
 
 from openpilot.cereal import messaging, log, custom
 from opendbc.car.honda.values import HondaFlags
@@ -19,12 +20,13 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
+from openpilot.sunnypilot.selfdrive.ui.drive_shot import ShotWatch
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
 from openpilot.sunnypilot.selfdrive.ui.home_place import PARAM as HOME_PARAM, Whereabouts, dump_home, load_home
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place
-from openpilot.sunnypilot.selfdrive.ui.sky import darkness, last_position
+from openpilot.sunnypilot.selfdrive.ui.sky import darkness, last_position, sun_height
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign
 from openpilot.sunnypilot.selfdrive.ui.states import PARAM as STATES_PARAM, StateWatch, dump_visited, load_visited
 from openpilot.sunnypilot.selfdrive.ui.stop_helper import StopHelper
@@ -86,6 +88,7 @@ class UIStateSP:
     self.lane_change_light: bool = True
     self.night_strip: bool = True
     self.darkness: float = 0.0  # 0 by day, 1 at night
+    self.sun: float | None = None  # its height in degrees, None when the time or the place is not known
     self._sky_time: float = float("-inf")
     self.stop_helper = StopHelper()
     self.car_on_road: bool = True
@@ -101,6 +104,9 @@ class UIStateSP:
     self.state_lines: bool = True
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
     self.drive_art: bool = True
+    self.drive_shots: bool = True
+    self.shot_watch = ShotWatch()
+    self._was_on: bool = False
     self.home_welcome: bool = True
     self.home: Place | None = load_home(self.params.get(HOME_PARAM))
     self.whereabouts = Whereabouts()
@@ -144,6 +150,9 @@ class UIStateSP:
     now, alert_type = time.monotonic(), selfdrive_state.alertType if live else ""
     self.parked = live and car_state.standstill and car_state.gearShifter == GearShifter.park
     self._watch_engine(now, live)
+    if self.ignition and not self._was_on:
+      self.shot_watch.start_drive()
+    self._was_on = self.ignition
     # some cars do not report the speed on their dashboard
     self.drive_tracker.update(now, self.ignition, self.started,
                               speed=car_state.vEgo if live else 0.0, shown_speed=(car_state.vEgoCluster or car_state.vEgo) if live else 0.0,
@@ -158,6 +167,11 @@ class UIStateSP:
     # nobody counts the seconds in park, or while the cruise control holds the car
     waiting = live and car_state.standstill and car_state.gearShifter != GearShifter.park and not car_state.cruiseState.enabled
     self.stop_helper.update(now, waiting, alert_type, car_ahead=self.sm["radarState"].leadOne.present)
+
+  def look_at_road(self, frame: Any) -> None:
+    """The road camera's frame, each time it is on the screen. For the shot of the day."""
+    if self.drive_shots and not self.parked and self.sm["carState"].vEgo > ON_THE_MOVE:
+      self.shot_watch.look(time.monotonic(), frame, self.sun, self.drive_tracker.distance)
 
   def _watch_engine(self, now: float, live: bool) -> None:
     if live and not self._was_live:
@@ -227,8 +241,10 @@ class UIStateSP:
     if now - self._sky_time < SKY_PERIOD:
       return
     self._sky_time = now
-    self.darkness = darkness(datetime.datetime.now(datetime.UTC) if system_time_valid() else None,
-                             last_position(self.params.get("LastGPSPositionFused")))
+    now_utc = datetime.datetime.now(datetime.UTC) if system_time_valid() else None
+    position = last_position(self.params.get("LastGPSPositionFused"))
+    self.darkness = darkness(now_utc, position)
+    self.sun = sun_height(now_utc, *position)[0] if now_utc is not None and position is not None else None
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):
@@ -302,6 +318,7 @@ class UIStateSP:
     self.drive_art = bool(self.params.get("DriveArt", return_default=True))
     self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
     self.drive_records = bool(self.params.get("DriveRecords", return_default=True))
+    self.drive_shots = bool(self.params.get("DriveShots", return_default=True))
     self.electric_glow = bool(self.params.get("ElectricGlow", return_default=True))
     self.engage_glow = bool(self.params.get("EngageGlow", return_default=True))
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye, welcome_home
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye, shots_page, welcome_home
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveEnd, DriveGoodbye, alerts_text, electric_text, stats, worth_showing
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.welcome_home import OPENING, WelcomeHome
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -20,6 +20,7 @@ from openpilot.sunnypilot.selfdrive.ui import home_picture
 from openpilot.sunnypilot.selfdrive.ui.car_pictures import CAR_PICTURES
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM, Best, DriveLog, Record, Saved
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
+from openpilot.sunnypilot.selfdrive.ui.drive_shot import Album, Shot
 from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
 from openpilot.sunnypilot.selfdrive.ui.route_line import METERS_PER_DEGREE
 
@@ -36,6 +37,7 @@ class TestDriveGoodbye(OpenpilotTestCase):
     self.stack.append(self.main)
     self.end, self.alert = DriveEnd(self.main), None
     self.clock = 100.0
+    self.kept: list[tuple[Shot | None, bool]] = []
     self.saved = {"LastGPSPositionFused": '{"latitude": 39.74, "longitude": -104.99}'}
     patchers = (
       mock.patch.object(drive_goodbye.gui_app, "get_active_widget", lambda: self.stack[-1]),
@@ -52,6 +54,9 @@ class TestDriveGoodbye(OpenpilotTestCase):
       mock.patch.object(ui_state, "drive_records", False),
       mock.patch.object(ui_state, "smooth_score", False),
       mock.patch.object(ui_state, "drive_art", False),
+      mock.patch.object(ui_state, "drive_shots", True),
+      mock.patch.object(ui_state.shot_watch, "_best", None),
+      mock.patch.object(Album, "keep", lambda album, shot, again: self.kept.append((shot, again))),
       mock.patch.object(drive_goodbye.StatesMap, "start", lambda self: None),
       mock.patch.object(drive_goodbye.drive_art.DriveArt, "start", lambda self: None),
       mock.patch.object(drive_goodbye, "system_time_valid", lambda: True),
@@ -374,6 +379,80 @@ class TestDriveGoodbye(OpenpilotTestCase):
       screen._update_state()
       seen.append(screen._page)
     assert self.stack == [self.main] and seen.count(1) * 0.1 > drive_goodbye.drive_art.SECONDS - 0.5
+
+  def with_shot(self, ready: bool = True) -> Shot:
+    shot = object.__new__(Shot)
+    shot.distance = 8000.0
+    for patcher in (mock.patch.object(ui_state.shot_watch, "_best", shot),
+                    mock.patch.object(shots_page.ShotView, "start", lambda view: None),
+                    mock.patch.object(shots_page.ShotView, "ready", ready)):
+      patcher.start()
+      self.addCleanup(patcher.stop)
+    return shot
+
+  def turn_pages(self, seconds: float) -> list[int]:
+    screen, seen = self.stack[-1], []
+    for _ in range(round(seconds * 10)):
+      self.clock += 0.1
+      screen._update_state()
+      seen.append(screen._page)
+      if self.stack[-1] is not screen:
+        break
+    return seen
+
+  def test_shot_of_the_day_is_after_the_numbers(self):
+    shot = self.with_shot()
+    self.turn_on("drive_records", "drive_art")
+    self.end_drive(replace(FIRST, places=list(PLACES)))
+    screen = self.stack[-1]
+    assert self.kept == [(shot, False)]
+    assert screen._pages[:3] == [screen._render_recap, screen._render_shot, screen._render_art] and len(screen._pages) == 4
+    seen = self.turn_pages(60)
+    assert set(seen) == {0, 1, 2, 3} and abs(seen.count(1) * 0.1 - shots_page.SECONDS) < 0.2
+
+  def test_drive_art_is_still_done_before_you_turn_the_car_off(self):
+    self.with_shot()
+    self.turn_on("drive_art")
+    with mock.patch.object(ui_state, "ignition", True), mock.patch.object(ui_state, "parked", True):
+      self.end_drive(replace(FIRST, places=list(PLACES)))
+      seen = self.turn_pages(30)
+      drawn = 1.0 + seen.index(2) * 0.1 + drive_goodbye.drive_art.BEGIN + drive_goodbye.drive_art.DRAW  # it takes a second in park to come up
+    assert drawn < 17.5
+
+  def test_a_shot_that_is_the_last_page_stays(self):
+    self.with_shot()
+    self.end_drive()
+    screen = self.stack[-1]
+    assert self.turn_pages(60)[-1] == 1 and self.stack[-1] is screen
+
+  def test_without_the_picture_its_page_is_left_out(self):
+    self.with_shot(ready=False)
+    self.end_drive()
+    screen = self.stack[-1]
+    assert set(self.turn_pages(60)) == {0} and self.stack[-1] is screen  # the numbers stay, as they would without a shot
+    self.stack.pop()
+    self.turn_on("drive_records")
+    self.end_drive()
+    assert set(self.turn_pages(60)) == {0, 2} and self.stack[-1]._page_before == 0
+
+  def test_no_shot_no_page(self):
+    self.end_drive()
+    assert len(self.stack.pop()._pages) == 1 and self.kept == [(None, False)]
+    self.with_shot()
+    with mock.patch.object(ui_state, "drive_shots", False):
+      self.end_drive()
+    assert len(self.stack[-1]._pages) == 1 and self.kept[-1] == (None, False)
+
+  def test_shot_is_saved_with_the_recap_off_but_not_without_a_real_drive(self):
+    shot = self.with_shot()
+    with mock.patch.object(ui_state, "drive_recap", False):
+      self.end_drive(replace(FIRST, again=True))
+      self.end_drive(Drive(duration=60, distance=50))
+    assert self.stack == [self.main] and self.kept == [(shot, True)]
+
+  def test_line_on_the_shot(self):
+    shot = self.with_shot()
+    assert [drive_goodbye.into_drive_text(shot, metric) for metric in (False, True)] == ["5.0 miles in", "8.0 km in"]
 
   def test_line_under_the_drive_art(self):
     assert drive_goodbye.line_text(FIRST, False) == "2.5 miles, 9 minutes"

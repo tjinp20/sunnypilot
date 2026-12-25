@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import time
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -16,6 +17,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Lock
 from openpilot.selfdrive.ui.sunnypilot.tests.test_mici_my_car_rules import COROLLA, CRV, TOYOTA_PAGE, car_params, ui_flags
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.drive_shot import MOST_SHOTS
 from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
 
@@ -77,6 +79,7 @@ class TestMyCarPage(OpenpilotTestCase):
     page._group_cards = {group: FakeToggle() for group in my_car.driving.Group}
     page._states_card = FakeToggle()
     page._home_card = FakeToggle()
+    page._shots_card = FakeToggle()
     page._sync()
     return page
 
@@ -139,8 +142,8 @@ class TestMyCarPage(OpenpilotTestCase):
   def test_look_switches(self):
     self.open_page(CRV)
     params = [switch.param for switch in my_car.LOOK_SWITCHES]
-    assert params == ["EngageGlow", "ElectricGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "StateWelcome", "CarOnRoad",
-                      "SeasonScenes", "ScreenSaverEnabled"]
+    assert params == ["EngageGlow", "ElectricGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "DriveShots", "StateWelcome",
+                      "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled"]
     toggles: Any = {param: FakeToggle() for param in params}
     my_car.sync_device_toggles(toggles)
     assert all(toggle.checked for toggle in toggles.values())  # on unless turned off
@@ -210,6 +213,16 @@ class TestMyCarPage(OpenpilotTestCase):
       patcher.start()
       self.addCleanup(patcher.stop)
 
+  def test_card_for_the_saved_shots(self):
+    page = self.open_page(CRV)
+    assert (page._shots, page._shots_card.value) == (0, "none yet")
+    for count, words in ((1, "1 picture"), (3, "3 pictures")):
+      with mock.patch.object(my_car, "saved_shots", lambda count=count: [Path()] * count):
+        page._sync()
+      assert (page._shots, page._shots_card.value) == (count, words)
+    description, = (switch.description for switch in my_car.LOOK_SWITCHES if switch.param == "DriveShots")
+    assert f"newest {MOST_SHOTS} are kept" in description
+
   def test_red_light_switch_is_three_settings(self):
     self.open_page(CRV)
     toggles: Any = {my_car.RED_LIGHT_PARAM: FakeToggle()}
@@ -227,7 +240,7 @@ class TestMyCarPage(OpenpilotTestCase):
     looks = {key for keys in my_car.SWITCH_PARAMS.values() for key in keys}
     assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
                      "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled",
-                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome"}
+                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome", "DriveShots"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched

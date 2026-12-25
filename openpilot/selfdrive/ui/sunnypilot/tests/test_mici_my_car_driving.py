@@ -85,6 +85,7 @@ class TestMyCarDrivingPages(OpenpilotTestCase):
     page._group_cards = {group: FakeToggle() for group in Group}
     page._states_card = FakeToggle()
     page._home_card = FakeToggle()
+    page._shots_card = FakeToggle()
     page._sync()
     return page
 
