@@ -18,6 +18,8 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot import ui_state as ui_state_sp
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
+from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
+from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign, Why
 from openpilot.sunnypilot.selfdrive.ui.states import StateFinder, StateWatch
 
@@ -32,20 +34,24 @@ class TestDriveWatch(OpenpilotTestCase):
     super().setUp()
     self.now = 100.0
     self.messages: dict[str, Any] = {name: getattr(messaging.new_message(name), name) for name in
-                                     ("carState", "selfdriveState", "longitudinalPlanSP", "radarState", "gpsLocation", "gpsLocationExternal")}
+                                     ("carState", "carParams", "selfdriveState", "longitudinalPlanSP", "radarState", "gpsLocation", "gpsLocationExternal")}
     fake_sm: Any = mock.MagicMock()
     fake_sm.__getitem__.side_effect = lambda name: self.messages[name]
     fake_sm.valid = {"gpsLocation": True, "gpsLocationExternal": True, "selfdriveStateSP": False}
     fake_sm.recv_time = {"gpsLocation": float("inf"), "gpsLocationExternal": float("inf")}
     fake_sm.logMonoTime = {"gpsLocation": 2, "gpsLocationExternal": 1}
     self.params = Params()
+    self.rpm, self.asked = 1200, []
+    self.engine = EngineWatch(lambda: None)
+    self.patch(mock.patch.object(self.engine, "_read", self.read_engine))
     self.watch = StateWatch(dict, [])
     square = np.array([(-109.05, 37.0), (-109.05, 41.0), (-102.05, 41.0), (-102.05, 37.0)])
     self.watch._loading, self.watch._finder = True, StateFinder({"CO": [square], "WY": [square + (0, 4)]})
     for name, value in {"sm": fake_sm, "params": self.params, "started": True, "ignition": True, "received_since_started": lambda service: True,
                         "is_metric": False, "has_longitudinal_control": False, "has_icbm": True, "drive_tracker": DriveTracker(),
                         "speed_sign": SpeedSign(), "slowdown": Slowdown(), "state_watch": self.watch, "drive_art": True, "state_lines": True,
-                        "_place_time": float("-inf"), "_was_live": False, "parked": False}.items():
+                        "_place_time": float("-inf"), "_was_live": False, "parked": False, "engine_watch": self.engine, "electric_glow": True,
+                        "home_welcome": True, "whereabouts": Whereabouts()}.items():
       self.patch(mock.patch.object(ui_state, name, value))
     self.patch(mock.patch.object(ui_state_sp, "time", SimpleNamespace(monotonic=lambda: self.now)))
     self.patch(mock.patch("openpilot.selfdrive.ui.sunnypilot.ui_state.latest_gps_source", lambda sm: self.gps))
@@ -61,6 +67,10 @@ class TestDriveWatch(OpenpilotTestCase):
   def patch(self, patcher):
     patcher.start()
     self.addCleanup(patcher.stop)
+
+  def read_engine(self, source) -> int:
+    self.asked.append(source.address)
+    return self.rpm
 
   def run_for(self, seconds: float, step: float = 0.05):
     for _ in range(round(seconds / step)):
@@ -116,6 +126,42 @@ class TestDriveWatch(OpenpilotTestCase):
       fix.latitude = float(latitude)
       self.run_for(1, 1.0)
 
+  def test_electric_miles_of_the_hybrid(self):
+    self.messages["carParams"].carFingerprint = "HONDA_CRV_6G"
+    self.run_for(20)
+    assert ui_state.engine_watch.off is None
+    self.rpm = 0
+    self.run_for(20)
+    assert ui_state.engine_watch.off is True
+    ui_state.ignition = ui_state.started = False
+    self.run_for(0.2)
+    drive = ui_state.drive_tracker.take_finished()
+    assert drive is not None and 0.45 < drive.electric / drive.distance < 0.5
+    assert ui_state.engine_watch.off is None  # and nothing glows with the car off
+
+  def test_no_one_looks_at_the_engine_of_another_car_or_with_it_switched_off(self):
+    self.rpm = 0
+    self.messages["carParams"].carFingerprint = "TOYOTA_COROLLA_TSS2"
+    self.run_for(5)
+    self.messages["carParams"].carFingerprint = "HONDA_CRV_6G"
+    with mock.patch.object(ui_state, "electric_glow", False):
+      self.run_for(5)
+    assert not self.asked and ui_state.engine_watch.off is None
+
+  def test_parked_at_home(self):
+    home = (40.98, -104.9)
+    self.go(40.95, 40.98)
+    assert ui_state.here is None  # not on the move
+    distance = ui_state.drive_tracker.distance
+    assert ui_state.whereabouts.at(home, distance) and not ui_state.whereabouts.at((40.95, -104.9), distance)
+    self.messages["carState"].vEgo, self.messages["carState"].standstill = 0.0, True
+    self.messages["carState"].gearShifter = "park"
+    self.go(40.98, 40.98, 3)
+    assert ui_state.here == home
+    self.gps = None
+    self.run_for(20)
+    assert ui_state.here is None and ui_state.whereabouts.at(home, distance)  # in the garage it is still home
+
   def test_places_and_states(self):
     self.go(40.95, 40.98)
     self.go(40.98, 41.03, 120)
@@ -130,12 +176,14 @@ class TestDriveWatch(OpenpilotTestCase):
     assert self.params.get("StatesVisited") == {"states": ["CO", "WY"]}
 
   def test_switched_off_nothing_is_kept(self):
-    with mock.patch.object(ui_state, "drive_art", False), mock.patch.object(ui_state, "state_lines", False):
+    with mock.patch.object(ui_state, "drive_art", False), mock.patch.object(ui_state, "state_lines", False), \
+         mock.patch.object(ui_state, "home_welcome", False):
       self.go(40.95, 41.03)
       ui_state.ignition = ui_state.started = False
       self.run_for(0.2)
     drive = ui_state.drive_tracker.take_finished()
     assert drive is not None and drive.places == [] and drive.new_states == [] and self.watch.visited == []
+    assert ui_state.whereabouts._place is None
 
   def test_in_park(self):
     car = self.messages["carState"]

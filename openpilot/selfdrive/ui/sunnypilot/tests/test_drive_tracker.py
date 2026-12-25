@@ -23,10 +23,11 @@ class TestDriveTracker(OpenpilotTestCase):
     self.now = 1000.0
 
   def run_for(self, seconds: float, *, ignition=True, started=True, speed=0.0, shown=None, steering=False, alert="", status=AlertStatus.normal,
-              accel=0.0, parked=False):
+              accel=0.0, parked=False, electric=False):
     for _ in range(round(seconds / STEP)):
       self.now += STEP
-      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status, accel, parked=parked)
+      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status, accel,
+                          parked=parked, electric=electric)
 
   def park(self) -> Drive | None:
     self.run_for(0.5, ignition=False, started=False)
@@ -48,6 +49,25 @@ class TestDriveTracker(OpenpilotTestCase):
     assert self.tracker.take_finished() is None  # not while it is going on
     assert self.park() is not None
     assert self.park() is None
+
+  def test_electric_miles(self):
+    self.run_for(100, speed=10.0, electric=True)
+    self.run_for(50, speed=20.0)
+    self.run_for(60, electric=True)  # at a light
+    self.run_for(1.5, parked=True, electric=True)
+    first = self.tracker.take_finished()
+    self.run_for(100, speed=10.0, electric=True)
+    drive = self.park()
+    assert first is not None and drive is not None
+    np.testing.assert_allclose((first.electric, first.distance), (1000, 2000), rtol=0.01)
+    np.testing.assert_allclose((drive.electric, drive.distance), (2000, 3000), rtol=0.01)
+
+  def test_distance_so_far(self):
+    assert self.tracker.distance == 0
+    self.run_for(100, speed=10.0)
+    np.testing.assert_allclose(self.tracker.distance, 1000, rtol=0.01)
+    self.park()
+    assert self.tracker.distance == 0
 
   def test_handed_over_in_park_with_the_car_still_on(self):
     self.run_for(100, speed=10.0)

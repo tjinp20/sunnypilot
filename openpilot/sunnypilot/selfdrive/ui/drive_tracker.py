@@ -53,6 +53,7 @@ class Drive:
   traffic: float = 0.0  # seconds in stop and go traffic
   places: list[Place] = field(default_factory=list, repr=False)  # where it went. Only in memory, and never printed
   new_states: list[str] = field(default_factory=list)  # the ones you had not driven in before
+  electric: float = 0.0  # meters with the engine off, in a hybrid
   again: bool = False  # handed over before, when you were in park on the way
 
   @property
@@ -111,10 +112,10 @@ class DriveTracker:
 
   def update(self, now: float, ignition: bool, started: bool, speed: float, shown_speed: float, steering: bool,
              alert_type: str = "", alert_status: int = AlertStatus.normal, accel: float = 0.0, car_ahead: bool = False,
-             speed_limit: float = 0.0, parked: bool = False) -> None:
+             speed_limit: float = 0.0, parked: bool = False, electric: bool = False) -> None:
     """
     Call this often. speed is the car's real speed and shown_speed the one on its dashboard, both in m/s. accel is in m/s^2.
-    speed_limit is the one that counts here, 0 when it is not known.
+    speed_limit is the one that counts here, 0 when it is not known. electric is a hybrid with its engine off.
     """
     step = 0.0 if self._last_update is None else min(max(now - self._last_update, 0.0), MAX_STEP)
     self._last_update = now
@@ -148,6 +149,7 @@ class DriveTracker:
       return
 
     drive.distance += max(speed, 0.0) * step
+    drive.electric += max(speed, 0.0) * step if electric else 0.0
     drive.top_speed = max(drive.top_speed, shown_speed)
     push = min(max(accel, -MAX_ACCEL), MAX_ACCEL) if speed > MOVING_SPEED else 0.0
     if speed > MOVING_SPEED:
@@ -185,6 +187,11 @@ class DriveTracker:
     """A copy, because the drive may go on from here."""
     self._finished = replace(drive, line=list(drive.line), places=list(drive.places), new_states=list(drive.new_states), again=self._told is not None)
     self._told = drive.distance
+
+  @property
+  def distance(self) -> float:
+    """Of the drive you are on, in meters."""
+    return self._drive.distance if self._drive is not None else 0.0
 
   def add_place(self, now: float, latitude: float, longitude: float, accuracy: float) -> None:
     """Where the car is, every second or so. For the picture of the line, and nothing else."""

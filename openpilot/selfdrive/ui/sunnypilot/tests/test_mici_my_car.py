@@ -4,6 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import time
 from typing import Any
 from unittest import mock
 
@@ -15,6 +16,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Lock
 from openpilot.selfdrive.ui.sunnypilot.tests.test_mici_my_car_rules import COROLLA, CRV, TOYOTA_PAGE, car_params, ui_flags
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
 
 AudibleAlert = log.SelfdriveState.AudibleAlert
@@ -74,6 +76,7 @@ class TestMyCarPage(OpenpilotTestCase):
     page._groups = {}
     page._group_cards = {group: FakeToggle() for group in my_car.driving.Group}
     page._states_card = FakeToggle()
+    page._home_card = FakeToggle()
     page._sync()
     return page
 
@@ -136,8 +139,8 @@ class TestMyCarPage(OpenpilotTestCase):
   def test_look_switches(self):
     self.open_page(CRV)
     params = [switch.param for switch in my_car.LOOK_SWITCHES]
-    assert params == ["EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "StateWelcome", "CarOnRoad", "SeasonScenes",
-                      "ScreenSaverEnabled"]
+    assert params == ["EngageGlow", "ElectricGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "StateWelcome", "CarOnRoad",
+                      "SeasonScenes", "ScreenSaverEnabled"]
     toggles: Any = {param: FakeToggle() for param in params}
     my_car.sync_device_toggles(toggles)
     assert all(toggle.checked for toggle in toggles.values())  # on unless turned off
@@ -158,6 +161,55 @@ class TestMyCarPage(OpenpilotTestCase):
            {"LaneChangeLight": True, "GreenLightAlert": False, "NightStrip": True, "RoadNameToggle": False,
             "SpeedLimitSign": True, "SlowdownNotes": True, "TrafficTimer": True, "GapMeter": True}
 
+  def open_home(self, page: Any) -> Any:
+    home = object.__new__(my_car.HomePage)
+    home._last_sync, home._icon, home._toggles = 0.0, None, {my_car.HOME_WELCOME_PARAM: FakeToggle()}
+    home._set_card, home._forget_card = FakeToggle(), FakeToggle()
+    home._sync()
+    return home
+
+  def test_saving_and_forgetting_home(self):
+    page = self.open_page(CRV)
+    self.patch_state(home=None, parked=False, whereabouts=Whereabouts())
+    page._sync()
+    home = self.open_home(page)
+    assert home._toggles[my_car.HOME_WELCOME_PARAM].checked  # on unless turned off
+    assert (page._home_card.value, home._set_card.value) == ("not set yet", "in park, car on")
+
+    ui_state.parked = True
+    home._sync()
+    assert home._set_card.value == "waiting for gps"
+    with mock.patch.object(my_car, "SettingDescriptionDialog", lambda title, text: ("help", title)):
+      home._ask_to_save()
+    assert self.pushed.pop() == ("help", "this is home")
+
+    ui_state.whereabouts.add(time.monotonic(), 1000.0, 39.73921, -104.99028, 4.0)
+    home._sync()
+    assert home._set_card.value == "ready, tap to save"
+    home._ask_to_save()
+    title, confirm = self.pushed.pop()
+    assert title == "slide to save as home" and ui_state.home is None  # nothing until the slide
+    ui_state.whereabouts.forget()  # GPS can be gone by then
+    confirm()
+    assert ui_state.home == (39.7392, -104.9903)
+    assert self.params.get("HomePlace") == {"latitude": 39.7392, "longitude": -104.9903}
+    ui_state.whereabouts.add(time.monotonic(), 1000.0, 39.7393, -104.9903, 4.0)
+    page._sync()
+    home._sync()
+    assert (page._home_card.value, home._set_card.value) == ("saved", "saved")
+
+    home._ask_to_forget()
+    title, confirm = self.pushed.pop()
+    assert title == "slide to forget home" and ui_state.home is not None
+    confirm()
+    assert ui_state.home is None and self.params.get("HomePlace") is None
+
+  def patch_state(self, **values: Any):
+    for name, value in values.items():
+      patcher = mock.patch.object(ui_state, name, value)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
   def test_red_light_switch_is_three_settings(self):
     self.open_page(CRV)
     toggles: Any = {my_car.RED_LIGHT_PARAM: FakeToggle()}
@@ -175,7 +227,7 @@ class TestMyCarPage(OpenpilotTestCase):
     looks = {key for keys in my_car.SWITCH_PARAMS.values() for key in keys}
     assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
                      "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled",
-                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter"}
+                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched

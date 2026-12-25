@@ -12,6 +12,8 @@ its own look the edge also keeps that car's color. The strip's icons still say w
 While you signal, the light runs from the middle to that side, at about the pace of the blinker. When sunnypilot notices
 that the light turned green or the car ahead left, the edge pulses twice.
 
+In a hybrid the edge is bright blue while the engine is off, and faint once it runs.
+
 The strip gives way to the stock screen while an alert shows, and this goes with it. Only the lane change prompt keeps it.
 """
 import math
@@ -19,7 +21,7 @@ import math
 import numpy as np
 import raylib_nb as rl
 
-from openpilot.system.ui.sunnypilot.widgets.road_scene import RGB, WHITE, color, mix, smooth
+from openpilot.system.ui.sunnypilot.widgets.road_scene import RGB, WHITE, clamp01, color, mix, smooth
 
 GREEN = (0, 255, 64)  # the stock engaged green
 
@@ -29,6 +31,11 @@ SWEEP_SECONDS = 0.75
 AFTERGLOW, AFTERGLOW_START, AFTERGLOW_SECONDS = 0.55, 0.45, 0.9
 FADE, FADE_SECONDS = 0.5, 0.9
 STALE_SECONDS = 0.5  # not drawn for this long, for example behind an alert: what changed meanwhile is old news
+
+ELECTRIC = (40, 208, 255)
+WITH_ENGINE, ON_BATTERY = 0.20, 1.0  # how strong the edge of a hybrid is
+ELECTRIC_ON, ELECTRIC_OFF, ELECTRIC_FLOW = 0.7, 0.9, 0.95  # seconds to light up, to fade, and for the light that runs along
+ELECTRIC_HALO = 0.42
 
 FLOW_PERIOD, FLOW_RUN = 0.86, 0.66  # seconds from one run to the side to the next, and how long each takes
 PULSE_PERIOD, PULSES = 0.62, 2
@@ -52,10 +59,10 @@ class SteeringLight:
       self._on, self._changed = on, now
     self._last = now
 
-  def light(self, now: float, accent: RGB | None, glow: bool) -> tuple[RGB, float, float | None]:
+  def light(self, now: float, accent: RGB | None, glow: bool, accent_strength: float = ACCENT_STRENGTH) -> tuple[RGB, float, float | None]:
     """The color of the edge, how strong it is all the way round, and how far along the running light is, 0 to 1."""
     since = now - self._changed
-    tint, strength, sweep = accent or GREEN, ACCENT_STRENGTH if accent else 0.0, None
+    tint, strength, sweep = accent or GREEN, accent_strength if accent else 0.0, None
     if not glow:
       return tint, strength, None
     if self._on:
@@ -65,6 +72,46 @@ class SteeringLight:
       return tint, max(strength, after), sweep
     fade = 1 - smooth(since / FADE_SECONDS)
     return mix(tint, WHITE, fade) if accent else WHITE, max(strength, FADE * fade), None
+
+
+class ElectricLight:
+  """How far the edge has gone over to electric, from whether the engine is off. None is a car without that, or not known yet."""
+
+  def __init__(self):
+    self._off: bool | None = None
+    self._since = self._last = float("-inf")
+    self._known = self._level = 0.0
+
+  def update(self, now: float, off: bool | None) -> None:
+    dt = now - self._last
+    if dt > STALE_SECONDS:  # behind an alert, for example: what changed meanwhile is old news
+      dt = float("inf")
+    elif off and self._off is False:
+      self._since = now
+    if off is not None:
+      self._level = clamp01(self._level + (dt / ELECTRIC_ON if off else -dt / ELECTRIC_OFF))
+    self._known = clamp01(self._known + (dt if off is not None else -dt) / ELECTRIC_ON)
+    self._off, self._last = off, now
+
+  @property
+  def level(self) -> float:
+    """0 to 1: how bright the electric light is."""
+    return smooth(self._level) * smooth(self._known)
+
+  def edge(self, accent: RGB | None) -> tuple[RGB | None, float]:
+    """The color of the edge and its strength, starting from the car's own color."""
+    known, level = smooth(self._known), smooth(self._level)
+    if known <= 0 or (accent is None and level <= 0):
+      return accent, ACCENT_STRENGTH
+    own = ACCENT_STRENGTH if accent else 0.0
+    faint = WITH_ENGINE if accent else 0.0
+    strength = own + (faint + (ON_BATTERY - faint) * level - own) * known
+    return mix(accent or ELECTRIC, ELECTRIC, level * known), strength
+
+  def flow(self, now: float) -> float | None:
+    """How far the light is on its way to both sides, 0 to 1, right after the engine went off."""
+    along = (now - self._since) / ELECTRIC_FLOW
+    return along if self._off and 0 <= along < 1 else None
 
 
 def pulse(age: float) -> float:

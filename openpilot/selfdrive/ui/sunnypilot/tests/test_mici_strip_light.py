@@ -11,12 +11,68 @@ import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip, strip_light
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import ACCENT_STRENGTH, GREEN, MARGIN, WHITE, EdgeLight, SignalLight, SteeringLight, pulse
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import (ACCENT_STRENGTH, ELECTRIC, GREEN, MARGIN, ON_BATTERY, WHITE, WITH_ENGINE,
+                                                                       EdgeLight, ElectricLight, SignalLight, SteeringLight, pulse)
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.sunnypilot.selfdrive.ui.car_looks import CAR_LOOKS, car_look
 
 BLUE = CAR_LOOKS["HONDA_CRV_6G"].accent
 FRAME = 1 / 60
+
+
+class TestElectricLight(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    self.light, self.now = ElectricLight(), 50.0
+
+  def run_for(self, seconds: float, off: bool | None) -> list[float | None]:
+    flows = []
+    for _ in range(round(seconds / FRAME)):
+      self.now += FRAME
+      self.light.update(self.now, off)
+      flows.append(self.light.flow(self.now))
+    return flows
+
+  def close(self, edge, tint, strength):
+    np.testing.assert_allclose(edge[0], tint, atol=1)
+    np.testing.assert_allclose(edge[1], strength, atol=0.01)
+
+  def test_every_other_car_keeps_its_look(self):
+    for accent in (BLUE, None):
+      self.run_for(3, None)
+      assert self.light.edge(accent) == (accent, ACCENT_STRENGTH) and self.light.level == 0
+
+  def test_bright_on_battery_and_faint_with_the_engine(self):
+    self.run_for(2, True)
+    self.close(self.light.edge(BLUE), ELECTRIC, ON_BATTERY)
+    self.run_for(2, False)
+    self.close(self.light.edge(BLUE), BLUE, WITH_ENGINE)
+    assert self.light.level == 0
+
+  def test_without_car_looks_there_is_only_the_electric_light(self):
+    self.run_for(2, True)
+    self.close(self.light.edge(None), ELECTRIC, ON_BATTERY)
+    self.run_for(2, False)
+    assert self.light.edge(None) == (None, ACCENT_STRENGTH)  # so an engage light is still green
+
+  def test_nothing_jumps(self):
+    strengths = []
+    for off in (None, False, True, False, True, None):
+      for _ in range(90):
+        self.run_for(FRAME, off)
+        strengths.append(self.light.edge(BLUE)[1])
+    assert max(abs(np.diff(strengths))) < 0.05
+
+  def test_light_runs_out_only_when_the_engine_goes_off(self):
+    assert not any(flow is not None for off in (None, True, False) for flow in self.run_for(2, off))
+    flows = [flow for flow in self.run_for(3, True) if flow is not None]
+    assert flows == sorted(flows) and flows[0] < 0.05 and flows[-1] > 0.95
+
+  def test_old_news_after_an_alert(self):
+    self.run_for(2, False)
+    self.now += 5  # the strip was not there
+    assert self.run_for(FRAME, True) == [None]
+    self.close(self.light.edge(BLUE), ELECTRIC, ON_BATTERY)
 
 
 class TestSteeringLight(OpenpilotTestCase):

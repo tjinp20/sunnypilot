@@ -84,6 +84,7 @@ class TestMyCarDrivingPages(OpenpilotTestCase):
     page._device_toggles = {switch.param: FakeToggle() for switch in my_car.DEVICE_SWITCHES}
     page._group_cards = {group: FakeToggle() for group in Group}
     page._states_card = FakeToggle()
+    page._home_card = FakeToggle()
     page._sync()
     return page
 

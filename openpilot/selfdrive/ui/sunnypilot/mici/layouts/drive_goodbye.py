@@ -37,6 +37,7 @@ from openpilot.system.ui.lib.multilang import tr, tr_noop, trn
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.road_scene import GOLD, NIGHT_HOUR, ORANGE, SUNSET_HOUR, WHITE, RGB, RoadScene
 from openpilot.system.ui.sunnypilot.widgets.road_scene import clamp01, color, fill, look_at, mix, smooth
+from openpilot.system.ui.sunnypilot.widgets.sunrise_spinner import is_snow_season
 from openpilot.system.ui.widgets import Widget
 
 MIN_DISTANCE = 400.0  # meters, a quarter of a mile. Moving the car in the driveway is not a drive
@@ -58,6 +59,8 @@ CAR_GAP = 24  # least space between the title and the car
 BAR_HEIGHT = 14
 BAR_TINT = mix(ORANGE, GOLD, 0.25)
 TRAFFIC_TINT = mix(ORANGE, GOLD, 0.35)
+ELECTRIC_TINT = (92, 214, 255)
+LEAST_ELECTRIC = 160.0  # meters, a tenth of a mile
 VEIL = (4, 4, 14)
 CALM = (92, 214, 170)
 WEEKDAYS = tr_noop("MTWTFSS")  # one letter for each day, Monday first
@@ -120,6 +123,11 @@ def against_best_text(score: int, before: int | None) -> str:
   return trn("{n} point from your best", "{n} points from your best", before - score).format(n=before - score)
 
 
+def electric_text(drive: Drive, is_metric: bool) -> str:
+  distance, _ = distance_text(drive.electric, is_metric)
+  return tr("{n} km electric").format(n=distance) if is_metric else tr("{n} mi electric").format(n=distance)
+
+
 def line_text(drive: Drive, is_metric: bool) -> str:
   """27.0 miles, 38 minutes"""
   (distance, unit), (duration, label), _ = stats(drive, is_metric)
@@ -127,6 +135,8 @@ def line_text(drive: Drive, is_metric: bool) -> str:
 
 
 class DriveGoodbye(Widget):
+  VEIL_STRENGTH = 0.66  # how much darker it gets behind the pages
+
   def __init__(self, drive: Drive, car: str, saved: Saved | None = None, smooth_score: bool = False, art: bool = False,
                visited: list[str] | None = None, pace: float = 1.0):
     """
@@ -226,6 +236,13 @@ class DriveGoodbye(Widget):
 
   def _render(self, rect: rl.Rectangle):
     t = self._elapsed
+    self._render_opening(rect, t)
+    if t > SUNSET_SECONDS:
+      rl.draw_rectangle(0, 0, math.ceil(rect.width), math.ceil(rect.height), color(VEIL, self.VEIL_STRENGTH * smooth((t - SUNSET_SECONDS) / 0.8)))
+      self._render_pages(rect, rl.get_time() - self._page_start)
+
+  def _render_opening(self, rect: rl.Rectangle, t: float):
+    """What the recap comes up over. It stays behind the pages."""
     moving = min(t, STOP_SECONDS)
     travel = ROAD_SPEED * (moving - moving ** 2 / (2 * STOP_SECONDS))
     hour = SUNSET_HOUR + (NIGHT_HOUR - SUNSET_HOUR) * smooth(t / SUNSET_SECONDS)
@@ -234,9 +251,6 @@ class DriveGoodbye(Widget):
     goodbye = smooth((t - 0.6) / 0.8) * (1 - smooth((t - 3.7) / 0.7))
     if goodbye > 0.01:
       self._text(tr("See you soon"), rect.width / 2, 26, 52, FontWeight.SEMI_BOLD, goodbye, align=0.5)
-    if t > SUNSET_SECONDS:
-      rl.draw_rectangle(0, 0, math.ceil(rect.width), math.ceil(rect.height), color(VEIL, 0.66 * smooth((t - SUNSET_SECONDS) / 0.8)))
-      self._render_pages(rect, rl.get_time() - self._page_start)
 
   def _render_pages(self, rect: rl.Rectangle, t: float):
     """The page you are on. The one before it slides out to the left."""
@@ -270,9 +284,10 @@ class DriveGoodbye(Widget):
       x = LEFT + i * STAT_WIDTH
       self._text(value, x, 58 + (STAT_FONT_SIZES[0] - size) * 0.8 + drop, size, FontWeight.DISPLAY, up)
       self._text(label, x + 2, 124 + drop, 24, FontWeight.MEDIUM, 0.6 * up)
-    traffic = round(self._drive.traffic / 60)
+    traffic, late = round(self._drive.traffic / 60), smooth((t - 1.6) / 0.5)
+    if ui_state.electric_glow and self._drive.electric >= LEAST_ELECTRIC:
+      self._text(electric_text(self._drive, self._is_metric), LEFT + 2, 148 + 6 * (1 - late), 20, FontWeight.SEMI_BOLD, late, ELECTRIC_TINT)
     if ui_state.traffic_timer and traffic > 0:
-      late = smooth((t - 1.6) / 0.5)
       self._text(tr("{n} min in traffic").format(n=traffic), LEFT + STAT_WIDTH + 2, 148 + 6 * (1 - late), 20, FontWeight.SEMI_BOLD, late, TRAFFIC_TINT)
 
     y, full = 172 + drop, right - LEFT
@@ -400,7 +415,7 @@ class DriveEnd:
     self._main = main
     self._log_before: Any = None  # what the device remembered before this drive
     self._shown = 0.0  # meters. How long this drive was the last time there was a recap of it
-    self._waiting: tuple[Drive, Saved | None] | None = None
+    self._waiting: tuple[Drive, Saved | None, bool] | None = None  # the last one is whether you are home
 
   def update(self) -> None:
     """Called every frame."""
@@ -410,16 +425,17 @@ class DriveEnd:
     if self._waiting is not None:
       self._show(*self._waiting)
 
-  def _arrived(self, drive: Drive) -> tuple[Drive, Saved | None] | None:
+  def _arrived(self, drive: Drive) -> tuple[Drive, Saved | None, bool] | None:
     if not drive.again:
       self._log_before, self._shown = None, 0.0
     if ui_state.is_body or not worth_showing(drive):
       return None
     saved = self._save(drive)
+    home = ui_state.home_welcome and ui_state.whereabouts.at(ui_state.home, drive.distance)
     # moving the car to another spot is no reason for another recap
-    return (drive, saved) if ui_state.drive_recap and drive.distance >= self._shown + MIN_DISTANCE else None
+    return (drive, saved, home) if ui_state.drive_recap and drive.distance >= self._shown + MIN_DISTANCE else None
 
-  def _show(self, drive: Drive, saved: Saved | None) -> None:
+  def _show(self, drive: Drive, saved: Saved | None, home: bool) -> None:
     if ui_state.ignition and ui_state.parked and not clear_in_park():
       return  # after the alert
     self._waiting = None
@@ -428,12 +444,16 @@ class DriveEnd:
       return
     self._shown = drive.distance
     CP = ui_state.CP
-    car = ""
+    car, platform = "", str(CP.carFingerprint) if CP is not None else ""
     if CP is not None and rules.car_known(CP):
       car = rules.car_name(CP.carFingerprint, CP.brand, rules.load_platforms(), ui_state.params.get("CarPlatformBundle"))
-    gui_app.push_widget(DriveGoodbye(drive, car, saved, smooth_score=ui_state.smooth_score, art=ui_state.drive_art,
-                                     visited=ui_state.state_watch.visited if ui_state.state_lines else None,
-                                     pace=PARK_PACE if ui_state.ignition else 1.0))
+    pages: dict[str, Any] = {"smooth_score": ui_state.smooth_score, "art": ui_state.drive_art,
+                             "visited": ui_state.state_watch.visited if ui_state.state_lines else None}
+    if home:
+      from openpilot.selfdrive.ui.sunnypilot.mici.layouts.welcome_home import WelcomeHome  # it is built on this one
+      gui_app.push_widget(WelcomeHome(drive, car, saved, platform=platform, holiday=ui_state.season_scenes and is_snow_season(), **pages))
+    else:
+      gui_app.push_widget(DriveGoodbye(drive, car, saved, pace=PARK_PACE if ui_state.ignition else 1.0, **pages))
 
   def _save(self, drive: Drive) -> Saved | None:
     """

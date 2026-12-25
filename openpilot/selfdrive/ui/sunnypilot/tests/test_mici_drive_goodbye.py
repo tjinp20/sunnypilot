@@ -7,16 +7,23 @@ See the LICENSE.md file in the root directory for more details.
 import datetime
 from dataclasses import replace
 from itertools import pairwise
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveEnd, DriveGoodbye, alerts_text, stats, worth_showing
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye, welcome_home
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveEnd, DriveGoodbye, alerts_text, electric_text, stats, worth_showing
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.welcome_home import OPENING, WelcomeHome
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui import home_picture
+from openpilot.sunnypilot.selfdrive.ui.car_pictures import CAR_PICTURES
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM, Best, DriveLog, Record, Saved
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
+from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
+from openpilot.sunnypilot.selfdrive.ui.route_line import METERS_PER_DEGREE
 
+HOME = (39.7392, -104.9903)
 PLACES = [(39.74 + 0.002 * i, -104.99 + 0.0005 * (i % 7)) for i in range(40)]
 # a sample drive: 2.5 miles in 9 minutes, up to 37 mph
 FIRST = Drive(duration=540, distance=4023, top_speed=16.54, moving=400, steered=348, alerts=2)
@@ -159,6 +166,103 @@ class TestDriveGoodbye(OpenpilotTestCase):
     self.in_park()
     self.end_drive(None)  # nothing on the driving screen counts anymore
     assert isinstance(self.stack[-1], DriveGoodbye)
+
+  def live_at(self, meters: float, home: bool = True):
+    """The drive ended this far from home."""
+    whereabouts = Whereabouts()
+    whereabouts.add(self.clock, FIRST.distance, HOME[0] + meters / METERS_PER_DEGREE, HOME[1], 5.0)
+    for name, value in {"whereabouts": whereabouts, "home": HOME if home else None, "home_welcome": True, "season_scenes": True}.items():
+      patcher = mock.patch.object(ui_state, name, value)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+  def test_welcome_home(self):
+    for meters, home, welcome in ((20, True, True), (3000, True, False), (20, False, False)):
+      self.live_at(meters, home)
+      self.in_park()
+      assert isinstance(self.stack.pop(), WelcomeHome) == welcome, (meters, home)
+      self.end = DriveEnd(self.main)
+
+  def test_welcome_home_switched_off(self):
+    self.live_at(20)
+    with mock.patch.object(ui_state, "home_welcome", False):
+      self.in_park()
+    assert type(self.stack[-1]) is DriveGoodbye
+
+  def test_welcome_home_is_the_same_recap(self):
+    self.live_at(20)
+    self.turn_on("drive_records", "smooth_score")
+    self.in_park()
+    screen = self.stack[-1]
+    assert isinstance(screen, WelcomeHome) and len(screen._pages) == 3 and screen._car == "Honda CR-V"
+    assert screen._picture is CAR_PICTURES["HONDA_CRV_6G"]
+    self.clock += OPENING - 0.1
+    assert screen._elapsed < drive_goodbye.SUNSET_SECONDS
+    self.clock += 0.2
+    assert screen._elapsed > drive_goodbye.SUNSET_SECONDS
+    self.in_park(None, parked=False)
+    assert self.stack == [self.main]
+
+  def test_welcome_home_never_covers_an_alert(self):
+    self.live_at(20)
+    self.in_park()
+    self.alert = object()
+    self.in_park(None)
+    assert self.stack == [self.main]
+
+  def test_a_tap_skips_the_house(self):
+    self.live_at(20)
+    self.in_park()
+    screen = self.stack[-1]
+    screen._handle_mouse_release(None)
+    self.clock += 0.02
+    assert screen._elapsed > drive_goodbye.SUNSET_SECONDS and self.stack[-1] is screen
+
+  def test_the_house_is_there_without_a_picture_of_the_car(self):
+    self.live_at(20)
+    with mock.patch.object(ui_state, "CP", None):
+      self.in_park()
+    assert isinstance(self.stack[-1], WelcomeHome) and self.stack[-1]._picture is None
+
+  def test_your_own_house_when_there_is_a_picture_of_it(self):
+    self.live_at(20)
+    with mock.patch.object(home_picture, "find", lambda december: Path("home.npz")):
+      self.in_park()
+      screen = self.stack.pop()
+      assert screen._home_pictures is not None
+    self.end = DriveEnd(self.main)
+    with mock.patch.object(home_picture, "find", lambda december: None):
+      self.in_park()
+    assert self.stack[-1]._home_pictures is None
+
+  def test_the_drawn_house_when_the_picture_is_no_good(self):
+    self.live_at(20)
+    with mock.patch.object(home_picture, "find", lambda december: Path("home.npz")):
+      self.in_park()
+    screen, drawn = self.stack[-1], []
+    screen._home_pictures.textures = list  # it never gets there
+    screen._draw_car = lambda *args: drawn.append("car")
+    with mock.patch.object(welcome_home, "House", lambda *args: SimpleNamespace(draw=lambda: drawn.append("house"))), \
+         mock.patch.object(welcome_home, "rl", mock.MagicMock(get_time=lambda: self.clock)), \
+         mock.patch.object(screen, "_scene", mock.MagicMock(cx=300.0, h=240.0, half=200.0)), mock.patch.object(screen, "_snow", None), \
+         mock.patch.object(screen, "_text"):
+      screen._render_opening(SimpleNamespace(x=0, y=0, width=536, height=240), 0.1)
+      assert drawn == []  # it may still come
+      self.clock += welcome_home.PICTURE_WAIT + 0.1
+      screen._render_opening(SimpleNamespace(x=0, y=0, width=536, height=240), 1.0)
+    assert drawn == ["house", "car"]
+
+  def test_snow_only_in_december_and_with_the_seasons_on(self):
+    self.live_at(20)
+    for december, seasons, holiday in ((True, True, True), (False, True, False), (True, False, False)):
+      with mock.patch.object(drive_goodbye, "is_snow_season", lambda december=december: december), mock.patch.object(ui_state, "season_scenes", seasons):
+        self.in_park()
+      assert self.stack.pop()._holiday == holiday
+      self.end = DriveEnd(self.main)
+
+  def test_electric_miles_text(self):
+    assert electric_text(replace(FIRST, electric=3000), False) == "1.9 mi electric"
+    assert electric_text(replace(FIRST, electric=3000), True) == "3.0 km electric"
 
   def test_faster_in_park(self):
     self.in_park()

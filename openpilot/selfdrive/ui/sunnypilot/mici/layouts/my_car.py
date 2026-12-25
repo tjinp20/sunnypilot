@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 
 import raylib_nb as rl
 
@@ -16,6 +17,8 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Control, Lock
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPage, count_text
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.ui.home_place import HOME_METERS
+from openpilot.sunnypilot.selfdrive.ui.route_line import Place, meters_between
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -111,6 +114,8 @@ TRAFFIC_PARAM = "TrafficTimer"
 GAP_PARAM = "GapMeter"
 STATES_PARAM = "StateWelcome"
 ART_PARAM = "DriveArt"
+ELECTRIC_PARAM = "ElectricGlow"
+HOME_WELCOME_PARAM = "HomeWelcome"
 
 
 @dataclass(frozen=True)
@@ -169,6 +174,9 @@ LOOK_SWITCHES = (
   DeviceSwitch(GLOW_PARAM, tr_noop("engage glow"), tr_noop("light on the strip"),
                tr_noop("A light runs along the status strip when sunnypilot starts steering, and the edge fades out in white when it stops. " +
                        "Needs the status strip.")),
+  DeviceSwitch(ELECTRIC_PARAM, tr_noop("electric glow"), tr_noop("engine is off"),
+               tr_noop("The edge of the status strip is bright blue while the car drives with its engine off, and faint once the engine runs. " +
+                       "The drive recap gets your electric miles. Only on the CR-V Hybrid. Needs the status strip.")),
   DeviceSwitch(CAR_LOOKS_PARAM, tr_noop("car looks"), tr_noop("color and chime"),
                tr_noop("Give each of your cars its own color around the status strip and its own engage chime: blue for the CR-V, purple for the " +
                        "Corolla. Quiet mode mutes the chime. All other sounds stay the same.")),
@@ -197,6 +205,25 @@ LOOK_SWITCHES = (
 )
 LOOKS_TITLE = tr_noop("looks")
 LOOKS_HINT = tr_noop("glow, recap, chimes")
+
+HOME_SWITCHES = (
+  DeviceSwitch(HOME_WELCOME_PARAM, tr_noop("welcome home"), tr_noop("when you park"),
+               tr_noop("When you park at home, the lights of a house come on before the drive recap. " +
+                       "Needs drive recap, and a home saved on this page.")),
+)
+HOME_TITLE, HOME_SAVED, HOME_NOT_SET = tr_noop("home"), tr_noop("saved"), tr_noop("not set yet")
+SET_HOME_TITLE, FORGET_HOME_TITLE = tr_noop("this is home"), tr_noop("forget home")
+SET_HOME_CONFIRM, FORGET_HOME_CONFIRM = tr_noop("slide to save as home"), tr_noop("slide to forget home")
+SET_HOME_HELP = tr_noop("Do this parked at home: shift into park, leave the car on, and wait until this card says it is ready. After a start, " +
+                        "GPS can take a few minutes. The place is saved on this device only.")
+
+
+class HomeHint(StrEnum):
+  NOT_PARKED = tr_noop("in park, car on")
+  NO_GPS = tr_noop("waiting for gps")
+  READY = tr_noop("ready, tap to save")
+  HERE = tr_noop("saved")
+
 
 NO_CAR_TITLE = tr_noop("no car yet")
 NO_CAR_LINE = tr_noop("start your car once so sunnypilot can detect it")
@@ -245,7 +272,8 @@ class CarSettingToggle(BigToggle):
     self._on_request(self.key, not self._checked)
 
 
-SWITCH_PARAMS = {switch.param: (switch.param, *switch.also) for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES)}
+SWITCH_PARAMS = {switch.param: (switch.param, *switch.also)
+                 for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES, *HOME_SWITCHES)}
 
 
 def set_device_switch(param: str, state: bool):
@@ -290,6 +318,51 @@ class SwitchPage(NavScroller):
     sync_device_toggles(self._toggles)
 
 
+def home_hint() -> HomeHint:
+  """What the card to save your home says."""
+  if not ui_state.parked:
+    return HomeHint.NOT_PARKED
+  here = ui_state.here
+  if here is None:
+    return HomeHint.NO_GPS
+  saved = ui_state.home is not None and meters_between(here, ui_state.home) <= HOME_METERS
+  return HomeHint.HERE if saved else HomeHint.READY
+
+
+class HomePage(SwitchPage):
+  """The switch for the welcome home, and where home is."""
+
+  def __init__(self):
+    super().__init__(HOME_SWITCHES)
+    self._icon = gui_app.texture("icons_mici/settings/device/lkas.png", 110, 110)
+    self._set_card = driving.ValueCard(tr(SET_HOME_TITLE), "", self._ask_to_save)
+    self._forget_card = driving.ValueCard(tr(FORGET_HOME_TITLE), tr(HOME_SAVED), self._ask_to_forget)
+    self._set_card.set_visible(lambda: ui_state.home_welcome)  # with it off nobody looks where the car is
+    self._forget_card.set_visible(lambda: ui_state.home is not None)
+    self._scroller.add_widgets([self._set_card, self._forget_card])
+
+  def _sync(self):
+    super()._sync()
+    hint = tr(home_hint())
+    if self._set_card.get_value() != hint:
+      self._set_card.set_value(hint)
+
+  def _ask_to_save(self):
+    here = ui_state.here
+    if here is None:
+      gui_app.push_widget(SettingDescriptionDialog(tr(SET_HOME_TITLE), tr(SET_HOME_HELP)))
+      return
+    # the place from when you tapped, however long the slide takes
+    gui_app.push_widget(BigConfirmationDialog(tr(SET_HOME_CONFIRM), self._icon, confirm_callback=lambda: self._set_home(here)))
+
+  def _ask_to_forget(self):
+    gui_app.push_widget(BigConfirmationDialog(tr(FORGET_HOME_CONFIRM), self._icon, confirm_callback=lambda: self._set_home(None)))
+
+  def _set_home(self, place: Place | None):
+    ui_state.set_home(place)
+    self._sync()
+
+
 class MyCarLayoutMici(NavScroller):
   """The detected car, what sunnypilot controls in it, and the driving settings that apply to it."""
 
@@ -323,6 +396,8 @@ class MyCarLayoutMici(NavScroller):
     self._looks_page = SwitchPage(LOOK_SWITCHES)
     self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
 
+    self._home_page = HomePage()
+    self._home_card = driving.ValueCard(tr(HOME_TITLE), "", lambda: gui_app.push_widget(self._home_page))
     self._states_page = StatesPage()
     self._states_card = driving.ValueCard(tr("your states"), "", lambda: gui_app.push_widget(self._states_page))
     self._states_card.set_visible(lambda: ui_state.state_lines and bool(ui_state.state_watch.visited))
@@ -331,7 +406,7 @@ class MyCarLayoutMici(NavScroller):
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._states_card])
+                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._home_card, self._states_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -361,6 +436,10 @@ class MyCarLayoutMici(NavScroller):
     states = count_text(len(ui_state.state_watch.visited))
     if self._states_card.get_value() != states:
       self._states_card.set_value(states)
+
+    home = tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)
+    if self._home_card.get_value() != home:
+      self._home_card.set_value(home)
 
     self._groups = driving.current_groups()
     for group, group_offers in self._groups.items():

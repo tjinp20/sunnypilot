@@ -21,6 +21,9 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBri
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
+from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
+from openpilot.sunnypilot.selfdrive.ui.home_place import PARAM as HOME_PARAM, Whereabouts, dump_home, load_home
+from openpilot.sunnypilot.selfdrive.ui.route_line import Place
 from openpilot.sunnypilot.selfdrive.ui.sky import darkness, last_position
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign
 from openpilot.sunnypilot.selfdrive.ui.states import PARAM as STATES_PARAM, StateWatch, dump_visited, load_visited
@@ -36,6 +39,7 @@ PlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 ONROAD_BRIGHTNESS_TIMER_PAUSED = -1
 SKY_PERIOD = 20.0  # seconds between looks at where the sun is
 PLACE_PERIOD = 1.0  # and between looks at where the car is
+ON_THE_MOVE = 3.0  # m/s. A car without an electric mode never does this with its engine off
 
 
 class OnroadTimerStatus(Enum):
@@ -76,6 +80,8 @@ class UIStateSP:
     self.parked: bool = False  # in park with the car still on
     self.drive_recap: bool = True
     self.engage_glow: bool = True
+    self.electric_glow: bool = True
+    self.engine_watch = EngineWatch()
     self.car_looks: bool = True
     self.lane_change_light: bool = True
     self.night_strip: bool = True
@@ -95,6 +101,9 @@ class UIStateSP:
     self.state_lines: bool = True
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
     self.drive_art: bool = True
+    self.home_welcome: bool = True
+    self.home: Place | None = load_home(self.params.get(HOME_PARAM))
+    self.whereabouts = Whereabouts()
     self._place_time: float = float("-inf")
     self._was_live: bool = False
 
@@ -134,6 +143,7 @@ class UIStateSP:
     car_state, selfdrive_state = self.sm["carState"], self.sm["selfdriveState"]
     now, alert_type = time.monotonic(), selfdrive_state.alertType if live else ""
     self.parked = live and car_state.standstill and car_state.gearShifter == GearShifter.park
+    self._watch_engine(now, live)
     # some cars do not report the speed on their dashboard
     self.drive_tracker.update(now, self.ignition, self.started,
                               speed=car_state.vEgo if live else 0.0, shown_speed=(car_state.vEgoCluster or car_state.vEgo) if live else 0.0,
@@ -141,13 +151,19 @@ class UIStateSP:
                               alert_type=alert_type, alert_status=selfdrive_state.alertStatus.raw if live else 0,
                               accel=car_state.aEgo if live else 0.0,
                               car_ahead=self.sm["radarState"].leadOne.present, speed_limit=self._speed_limit() if live else 0.0,
-                              parked=self.parked)
+                              parked=self.parked, electric=self.engine_watch.off is True)
     self._explain_speed(now, live)
     self._follow_place(now, live)
 
     # nobody counts the seconds in park, or while the cruise control holds the car
     waiting = live and car_state.standstill and car_state.gearShifter != GearShifter.park and not car_state.cruiseState.enabled
     self.stop_helper.update(now, waiting, alert_type, car_ahead=self.sm["radarState"].leadOne.present)
+
+  def _watch_engine(self, now: float, live: bool) -> None:
+    if live and not self._was_live:
+      self.engine_watch.start_drive()
+    car_known = live and self.electric_glow and self.received_since_started("carParams")
+    self.engine_watch.update(now, self.sm["carParams"].carFingerprint if car_known else "", moving=self.sm["carState"].vEgo > ON_THE_MOVE)
 
   def _speed_limit(self) -> float:
     resolver = self.sm["longitudinalPlanSP"].speedLimit.resolver
@@ -171,18 +187,21 @@ class UIStateSP:
                          car_state.vCruise * CV.KPH_TO_MS, resolver.speedLimitFinalLast if assist.active else None)
 
   def _follow_place(self, now: float, live: bool) -> None:
-    """For the welcome to another state and for the line of the drive. Only as long as those are on."""
+    """For the welcome to another state, for the line of the drive and for the welcome home. Only as long as those are on."""
     if live and not self._was_live:
       self.state_watch.start_drive()
+      self.whereabouts.forget()
     self._was_live = live
     self.state_watch.update(now)
-    if not live or not (self.state_lines or self.drive_art) or now - self._place_time < PLACE_PERIOD:
+    if not live or not (self.state_lines or self.drive_art or self.home_welcome) or now - self._place_time < PLACE_PERIOD:
       return
     self._place_time = now
     source = latest_gps_source(self.sm)
     if source is None:
       return
     fix = self.sm[source]
+    if self.home_welcome:
+      self.whereabouts.add(now, self.drive_tracker.distance, fix.latitude, fix.longitude, fix.horizontalAccuracy)
     if self.drive_art:
       self.drive_tracker.add_place(now, fix.latitude, fix.longitude, fix.horizontalAccuracy)
     if self.state_lines:
@@ -190,6 +209,18 @@ class UIStateSP:
       if new is not None:
         self.drive_tracker.add_new_state(new)
         self.params.put(STATES_PARAM, dump_visited(self.state_watch.visited))
+
+  @property
+  def here(self) -> Place | None:
+    """Where the car is parked, None unless it is in park with GPS right now."""
+    return self.whereabouts.right_now(time.monotonic()) if self.parked else None
+
+  def set_home(self, place: Place | None) -> None:
+    self.home = load_home(dump_home(place)) if place is not None else None
+    if self.home is not None:
+      self.params.put(HOME_PARAM, dump_home(self.home), block=True)
+    else:
+      self.params.remove(HOME_PARAM)
 
   def _update_sky(self) -> None:
     now = time.monotonic()
@@ -271,8 +302,10 @@ class UIStateSP:
     self.drive_art = bool(self.params.get("DriveArt", return_default=True))
     self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
     self.drive_records = bool(self.params.get("DriveRecords", return_default=True))
+    self.electric_glow = bool(self.params.get("ElectricGlow", return_default=True))
     self.engage_glow = bool(self.params.get("EngageGlow", return_default=True))
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")
+    self.home_welcome = bool(self.params.get("HomeWelcome", return_default=True))
     self.lane_change_light = bool(self.params.get("LaneChangeLight", return_default=True))
     self.night_strip = bool(self.params.get("NightStrip", return_default=True))
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))

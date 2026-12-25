@@ -23,8 +23,8 @@ BLOCKED_PARAMS = {
 }
 
 
-# never leaves the device, not even for its owner: what the drive recap remembers about your drives, and where you have been
-LOCAL_PARAMS = {"DriveLog", "StatesVisited"}
+# never leaves the device, not even for its owner: what the drive recap remembers about your drives, where you have been, and where you live
+LOCAL_PARAMS = {"DriveLog", "HomePlace", "StatesVisited"}
 
 
 def is_local_param(key: str) -> bool:

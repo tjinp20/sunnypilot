@@ -46,7 +46,8 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import ACCENT_STRENGTH, STALE_SECONDS, EdgeLight, SignalLight, SteeringLight, pulse
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.strip_light import (ACCENT_STRENGTH, ELECTRIC, ELECTRIC_HALO, STALE_SECONDS, EdgeLight, ElectricLight,
+                                                                       SignalLight, SteeringLight, pulse)
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 from openpilot.sunnypilot.selfdrive.ui.car_looks import car_look
@@ -374,6 +375,7 @@ class StatusStrip(Widget):
     self._backgrounds: dict[tuple[int, int], rl.Texture] = {}
     self._edges: dict[tuple[int, int], EdgeLight] = {}
     self._steering_light = SteeringLight()
+    self._electric = ElectricLight()
 
     self._signal = SignalLight()
     self._left = Swap()  # next to your speed: the set speed, the time you have been waiting, or a notice
@@ -462,7 +464,9 @@ class StatusStrip(Widget):
   def _draw_edge_light(self, rect: rl.Rectangle, night: float) -> None:
     now, accent = rl.get_time(), car_accent()
     self._steering_light.update(now, steering_on())
-    tint, strength, sweep = self._steering_light.light(now, accent, ui_state.engage_glow)
+    self._electric.update(now, ui_state.engine_watch.off if ui_state.electric_glow else None)
+    edge_tint, edge_strength = self._electric.edge(accent)
+    tint, strength, sweep = self._steering_light.light(now, edge_tint, ui_state.engage_glow, edge_strength)
     if night > 0:
       tint = mix(tint, tuple(c * NIGHT_ACCENT for c in tint), night)
       strength *= 1 - (1 - NIGHT_EDGE) * night
@@ -472,6 +476,9 @@ class StatusStrip(Widget):
 
     if strength > 0.01 or sweep is not None:
       self._edge(rect).draw(rect.x, rect.y, tint, min(strength, 1.0), sweep)
+    halo = ELECTRIC_HALO * self._electric.level * (1 - 0.55 * night)
+    if halo > 0.01:
+      self._edge(rect).draw_pulse(rect.x, rect.y, ELECTRIC, halo)
     if beat > 0.02:
       self._edge(rect).draw_pulse(rect.x, rect.y, accent or WHITE_RGB, beat)
     slowdown = ui_state.slowdown
@@ -481,21 +488,26 @@ class StatusStrip(Widget):
     if progress is not None and sweep is None:  # one light at a time
       self._edge(rect).draw_flow(rect.x, rect.y, accent or WHITE_RGB, self._signal.side, progress, 1 - 0.35 * night)
     elif self._signal.side == 0 and sweep is None:
-      self._draw_welcome(rect, night)
+      watch, flow = ui_state.state_watch, self._electric.flow(now)
+      if ui_state.state_lines and watch.welcome is not None:
+        self._draw_welcome(rect, STATES[watch.welcome].colors, watch.welcome_age, night)
+      elif flow is not None:
+        self._draw_outward(rect, ELECTRIC, flow, night)
 
-  def _draw_welcome(self, rect: rl.Rectangle, night: float) -> None:
-    """From the middle to both sides, first in one of the state's colors and then in the other."""
-    watch = ui_state.state_watch
-    if not ui_state.state_lines or watch.welcome is None:
-      return
+  def _draw_welcome(self, rect: rl.Rectangle, colors: tuple[tuple[int, int, int], tuple[int, int, int]], age: float, night: float) -> None:
+    """First in one of the state's colors and then in the other."""
     for begin, which in WELCOME_FLOWS:
-      progress = (watch.welcome_age - begin) / WELCOME_FLOW_SECONDS
+      progress = (age - begin) / WELCOME_FLOW_SECONDS
       if 0 <= progress < 1:
-        for side in (-1, 1):
-          key = (round(rect.width), round(rect.height), side)
-          if key not in self._side_edges:
-            self._side_edges[key] = EdgeLight(*key[:2])
-          self._side_edges[key].draw_flow(rect.x, rect.y, STATES[watch.welcome].colors[which], side, progress, 1 - 0.35 * night)
+        self._draw_outward(rect, colors[which], progress, night)
+
+  def _draw_outward(self, rect: rl.Rectangle, tint: tuple[int, int, int], progress: float, night: float) -> None:
+    """Light from the middle to both sides."""
+    for side in (-1, 1):
+      key = (round(rect.width), round(rect.height), side)
+      if key not in self._side_edges:
+        self._side_edges[key] = EdgeLight(*key[:2])
+      self._side_edges[key].draw_flow(rect.x, rect.y, tint, side, progress, 1 - 0.35 * night)
 
   def _items(self) -> tuple[tuple[rl.Texture, str, rl.Color, rl.Color], ...]:
     """Steering and speed, each as (icon, word, icon color, word color)."""
