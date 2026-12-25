@@ -6,12 +6,13 @@ See the LICENSE.md file in the root directory for more details.
 """
 import datetime
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_goodbye
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveGoodbye, alerts_text, show_if_drive_ended, stats, worth_showing
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveEnd, DriveGoodbye, alerts_text, stats, worth_showing
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_log import PARAM, Best, DriveLog, Record, Saved
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import Drive
@@ -26,6 +27,7 @@ class TestDriveGoodbye(OpenpilotTestCase):
     super().setUp()
     self.main, self.stack = mock.Mock(), []
     self.stack.append(self.main)
+    self.end, self.alert = DriveEnd(self.main), None
     self.clock = 100.0
     self.saved = {"LastGPSPositionFused": '{"latitude": 39.74, "longitude": -104.99}'}
     patchers = (
@@ -36,6 +38,8 @@ class TestDriveGoodbye(OpenpilotTestCase):
       mock.patch.object(ui_state, "drive_recap", True),
       mock.patch.object(ui_state, "is_body", False),
       mock.patch.object(ui_state, "ignition", False),
+      mock.patch.object(ui_state, "parked", False),
+      mock.patch.object(drive_goodbye, "get_alert", lambda sm: self.alert),
       mock.patch.object(ui_state, "CP", SimpleNamespace(carFingerprint="HONDA_CRV_6G", brand="honda", notCar=False)),
       mock.patch.object(ui_state, "params", mock.Mock(get=lambda key: self.saved.get(key), put=lambda key, value, **kwargs: self.saved.update({key: value}))),
       mock.patch.object(ui_state, "drive_records", False),
@@ -51,7 +55,7 @@ class TestDriveGoodbye(OpenpilotTestCase):
 
   def end_drive(self, drive: Drive | None = FIRST):
     with mock.patch.object(ui_state, "drive_tracker", mock.Mock(take_finished=lambda: drive)):
-      show_if_drive_ended(self.main)
+      self.end.update()
 
   def test_numbers(self):
     assert stats(FIRST, is_metric=False) == [("2.5", "miles"), ("9", "minutes"), ("37", "top mph")]
@@ -103,6 +107,102 @@ class TestDriveGoodbye(OpenpilotTestCase):
     with mock.patch.object(ui_state, "ignition", True):
       self.stack[-1]._update_state()
     assert self.stack == [self.main]
+
+  def in_park(self, drive: Drive | None = FIRST, parked: bool = True):
+    with mock.patch.object(ui_state, "ignition", True), mock.patch.object(ui_state, "parked", parked):
+      self.end_drive(drive)
+      if self.stack[-1] is not self.main:
+        self.stack[-1]._update_state()
+
+  def test_comes_up_in_park_and_leaves_with_it(self):
+    self.in_park()
+    screen = self.stack[-1]
+    assert isinstance(screen, DriveGoodbye)
+    for _ in range(100):
+      self.clock += 1
+      self.in_park(None)
+    assert self.stack[-1] is screen  # as long as you sit there
+    self.in_park(None, parked=False)
+    assert self.stack == [self.main]
+
+  def test_stays_when_the_car_goes_off(self):
+    self.in_park()
+    screen = self.stack[-1]
+    self.end_drive(None)
+    screen._update_state()
+    assert self.stack == [self.main, screen]
+
+  def test_never_covers_an_alert(self):
+    self.alert = object()
+    self.in_park()
+    assert self.stack == [self.main]
+    self.alert = None
+    self.in_park(None)  # it waited
+    assert isinstance(self.stack[-1], DriveGoodbye)
+    self.alert = object()
+    self.in_park(None)
+    assert self.stack == [self.main]
+    self.alert = None
+    self.in_park(None)  # and does not come back
+    assert self.stack == [self.main]
+
+  def test_drops_it_when_you_drive_off_during_an_alert(self):
+    self.alert = object()
+    self.in_park()
+    self.in_park(None, parked=False)
+    self.alert = None
+    self.in_park(None)
+    assert self.stack == [self.main]
+
+  def test_waits_through_an_alert_until_the_car_is_off(self):
+    self.alert = object()
+    self.in_park()
+    self.end_drive(None)  # nothing on the driving screen counts anymore
+    assert isinstance(self.stack[-1], DriveGoodbye)
+
+  def test_faster_in_park(self):
+    self.in_park()
+    screen = self.stack[-1]
+    self.assertAlmostEqual(screen._opening, drive_goodbye.SUNSET_SECONDS / drive_goodbye.PARK_PACE)
+    seen = []
+    for _ in range(80):
+      self.clock += 0.05
+      seen.append(screen._elapsed)
+    steps = [b - a for a, b in pairwise(seen)]
+    assert min(steps) > 0.049 and max(steps) < 0.101  # no jump where it goes over to the recap
+    self.assertAlmostEqual(seen[-1], drive_goodbye.SUNSET_SECONDS + 4.0 - screen._opening)
+
+  def test_driving_on_after_park_is_saved_as_one_drive(self):
+    self.turn_on("drive_records", "smooth_score")
+    self.in_park()
+    self.stack[:] = [self.main]
+    self.in_park(replace(FIRST, distance=FIRST.distance + 1000, again=True))
+    screen = self.stack[-1]
+    log = DriveLog.load(self.saved[PARAM])
+    (day,) = log.days.values()
+    assert log.drives == 1 and day.drives == 1 and day.distance == FIRST.distance + 1000
+    assert screen._saved.week.drives == 1 and screen._saved.smooth_before is None
+    self.stack[:] = [self.main]
+    self.in_park(replace(FIRST, distance=700))  # the next one adds up
+    log = DriveLog.load(self.saved[PARAM])
+    (day,) = log.days.values()
+    assert log.drives == 2 and day.distance == FIRST.distance + 1700
+
+  def test_another_spot_is_saved_but_not_shown(self):
+    self.turn_on("drive_records")
+    self.in_park()
+    self.stack[:] = [self.main]
+    self.in_park(replace(FIRST, distance=FIRST.distance + 200, again=True))
+    assert self.stack == [self.main]
+    (day,) = DriveLog.load(self.saved[PARAM]).days.values()
+    assert day.distance == FIRST.distance + 200 and day.drives == 1
+
+  def test_a_real_drive_after_moving_the_car_is_shown(self):
+    self.turn_on("drive_records")
+    self.in_park(Drive(duration=60, distance=50))
+    assert self.stack == [self.main] and PARAM not in self.saved
+    self.in_park(replace(FIRST, again=True))
+    assert isinstance(self.stack[-1], DriveGoodbye) and DriveLog.load(self.saved[PARAM]).drives == 1
 
   def test_tap_skips_to_the_recap_and_another_one_closes(self):
     self.end_drive()

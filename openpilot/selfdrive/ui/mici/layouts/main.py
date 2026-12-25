@@ -13,7 +13,7 @@ from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
 
 if gui_app.sunnypilot_ui():
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import show_if_drive_ended
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.drive_goodbye import DriveEnd
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home_welcome import MiciHomeWelcome as MiciHomeLayout
 
@@ -58,6 +58,9 @@ class MiciMainLayout(Scroller):
 
     # Set callbacks
     self._setup_callbacks()
+
+    if gui_app.sunnypilot_ui():
+      self._drive_end = DriveEnd(self)
 
     gui_app.add_nav_stack_tick(self._handle_transitions)
     gui_app.push_widget(self)
@@ -118,7 +121,7 @@ class MiciMainLayout(Scroller):
         self._scroll_to(self._home_layout)
 
     if gui_app.sunnypilot_ui():
-      show_if_drive_ended(self)
+      self._drive_end.update()
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:

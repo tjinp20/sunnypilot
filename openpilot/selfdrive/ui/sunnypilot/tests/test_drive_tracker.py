@@ -23,10 +23,10 @@ class TestDriveTracker(OpenpilotTestCase):
     self.now = 1000.0
 
   def run_for(self, seconds: float, *, ignition=True, started=True, speed=0.0, shown=None, steering=False, alert="", status=AlertStatus.normal,
-              accel=0.0):
+              accel=0.0, parked=False):
     for _ in range(round(seconds / STEP)):
       self.now += STEP
-      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status, accel)
+      self.tracker.update(self.now, ignition, started, speed, speed if shown is None else shown, steering, alert, status, accel, parked=parked)
 
   def park(self) -> Drive | None:
     self.run_for(0.5, ignition=False, started=False)
@@ -48,6 +48,66 @@ class TestDriveTracker(OpenpilotTestCase):
     assert self.tracker.take_finished() is None  # not while it is going on
     assert self.park() is not None
     assert self.park() is None
+
+  def test_handed_over_in_park_with_the_car_still_on(self):
+    self.run_for(100, speed=10.0)
+    self.run_for(0.5, parked=True)
+    assert self.tracker.take_finished() is None  # the lever only went past it
+    self.run_for(1.0, parked=True)
+    drive = self.tracker.take_finished()
+    assert drive is not None and not drive.again
+    np.testing.assert_allclose(drive.distance, 1000, rtol=0.01)
+    self.run_for(60, parked=True)
+    assert self.tracker.take_finished() is None  # once
+    assert self.park() is None  # and not again when the car goes off
+
+  def test_driving_on_after_park_is_the_same_drive(self):
+    self.run_for(100, speed=10.0)
+    self.run_for(5, parked=True)
+    first = self.tracker.take_finished()
+    self.run_for(50, speed=10.0)
+    assert self.tracker.take_finished() is None
+    self.run_for(5, parked=True)
+    second = self.tracker.take_finished()
+    assert first is not None and second is not None and second.again
+    np.testing.assert_allclose((first.distance, second.distance), (1000, 1500), rtol=0.01)  # the first one is not touched
+    self.run_for(50, speed=10.0)
+    third = self.park()  # off without ever being in park
+    assert third is not None and third.again
+    np.testing.assert_allclose(third.distance, 2000, rtol=0.01)
+
+  def test_sitting_in_park_is_no_drive(self):
+    self.run_for(30, parked=True)
+    assert self.tracker.take_finished() is None
+    self.run_for(100, speed=10.0)
+    self.run_for(2, parked=True)
+    drive = self.tracker.take_finished()
+    assert drive is not None and not drive.again
+    self.run_for(3, speed=2.0)  # a few meters to a better spot
+    self.run_for(5, parked=True)
+    assert self.tracker.take_finished() is None and self.park() is None
+
+  def test_the_next_drive_after_park_is_a_new_one(self):
+    self.run_for(100, speed=10.0)
+    self.run_for(5, parked=True)
+    self.tracker.take_finished()
+    self.park()
+    self.run_for(50, speed=10.0)
+    drive = self.park()
+    assert drive is not None and not drive.again
+    np.testing.assert_allclose(drive.distance, 500, rtol=0.01)
+
+  def test_where_you_went_is_gone_when_the_car_is_off(self):
+    self.run_for(5, speed=10.0)
+    for i in range(20):
+      self.tracker.add_place(self.now + i, 39.74 + 0.001 * i, -104.99, 5.0)
+    self.run_for(2, parked=True)
+    in_park = self.tracker.take_finished()
+    assert in_park is not None and len(in_park.places) == 20
+    in_park.places.clear()  # what the recap does with it
+    assert self.tracker._drive is not None and len(self.tracker._drive.places) == 20  # you may drive on
+    self.park()
+    assert self.tracker._drive is None and self.tracker._route._places == []
 
   def test_a_new_drive_starts_from_zero(self):
     self.run_for(100, speed=30.0, steering=True)

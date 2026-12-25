@@ -173,8 +173,8 @@ LOOK_SWITCHES = (
                tr_noop("Give each of your cars its own color around the status strip and its own engage chime: blue for the CR-V, purple for the " +
                        "Corolla. Quiet mode mutes the chime. All other sounds stay the same.")),
   DeviceSwitch(RECAP_PARAM, tr_noop("drive recap"), tr_noop("when you park"),
-               tr_noop("When you turn the car off after a drive, the sun goes down and a recap comes up: distance, time, top speed, how much " +
-                       "sunnypilot steered, and alerts. Tap to skip.")),
+               tr_noop("When you shift into park after a drive, the sun goes down and a recap comes up: distance, time, top speed, how much " +
+                       "sunnypilot steered, and alerts. It goes away when you shift out of park or when there is an alert. Tap to skip.")),
   DeviceSwitch(RECORDS_PARAM, tr_noop("records"), tr_noop("and your week"),
                tr_noop("Adds your week to the drive recap, and a gold line when a drive beats your longest one or your longest steered stretch. " +
                        "Totals are saved on this device only. Needs drive recap.")),

@@ -222,6 +222,18 @@ class TestMiciStatusStrip(OpenpilotTestCase):
         road.update(now, "", 1 / 60, jump=False, note=note)
       assert road.opened == opened
 
+  def test_no_street_name_until_there_is_gps(self):
+    sm = mock.MagicMock(valid={'liveMapDataSP': False})
+    sm.__getitem__.side_effect = {'liveMapDataSP': SimpleNamespace(roadName=" Main St ")}.__getitem__
+    with mock.patch.object(ui_state, 'sm', sm), mock.patch.object(ui_state, 'road_name_toggle', True):
+      assert status_strip.street_name() == ""  # nothing came in yet
+      with mock.patch.object(ui_state, 'received_since_started', lambda service: True):
+        assert status_strip.street_name() == ""  # the street of the drive before this one
+        sm.valid['liveMapDataSP'] = True
+        assert status_strip.street_name() == "Main St"
+        with mock.patch.object(ui_state, 'road_name_toggle', False):
+          assert status_strip.street_name() == ""
+
   def test_one_note_at_a_time(self):
     slowdown = SimpleNamespace(why=None)
     traffic = SimpleNamespace(seconds=None, cleared=None)

@@ -8,18 +8,24 @@ What the comma four shows when you park: the road slows to a stop while the sun 
 If the drive set a record it says so. Then comes the drive as a line of light, the states you had not been to before, your
 week, and how smooth the drive was.
 
-The pages turn by themselves and a tap turns them sooner. A tap on the last one goes home. Left alone it stays until the
-screen would have turned off anyway. Turning the car back on takes it away at once.
+It comes up in park with the car still on, because without constant power the device goes off together with the car. If it
+did not get the chance there, it comes up when the car goes off.
+
+The pages turn by themselves and a tap turns them sooner. A tap on the last one closes it. With the car on, it goes away at
+once when you shift out of park or when there is an alert: it never covers one. With the car off it stays until the screen
+would have turned off anyway, or until you turn the car back on.
 """
 import datetime
 import math
 from collections.abc import Callable
+from typing import Any
 
 import raylib_nb as rl
 
 from openpilot.common.constants import CV
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import drive_art, my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesMap, star
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -38,6 +44,7 @@ MIN_DISTANCE = 400.0  # meters, a quarter of a mile. Moving the car in the drive
 STOP_SECONDS = 3.6  # the road has come to a stop
 SUNSET_SECONDS = 4.6  # it is dark, and the recap comes up
 ROAD_SPEED = 1.5  # dashes of the center line per second, before it slows down
+PARK_PACE = 2.0  # that much faster in park, before you turn the car off
 COVER_SECONDS = 1.0  # home needs to be drawn a little longer, to slide into place underneath
 RECORD_AT, RECORD_SECONDS = 2.1, 4.0  # on the recap page
 PAGE_SECONDS = 5.6  # then the next one slides in. The last one stays
@@ -58,6 +65,11 @@ WEEKDAYS = tr_noop("MTWTFSS")  # one letter for each day, Monday first
 
 def worth_showing(drive: Drive) -> bool:
   return drive.distance >= MIN_DISTANCE
+
+
+def clear_in_park() -> bool:
+  """In park with the car on, and nothing on the driving screen that you need to see."""
+  return ui_state.parked and get_alert(ui_state.sm) is None
 
 
 def stats(drive: Drive, is_metric: bool, count: float = 1.0) -> list[tuple[str, str]]:
@@ -116,14 +128,19 @@ def line_text(drive: Drive, is_metric: bool) -> str:
 
 class DriveGoodbye(Widget):
   def __init__(self, drive: Drive, car: str, saved: Saved | None = None, smooth_score: bool = False, art: bool = False,
-               visited: list[str] | None = None):
-    """visited is every state you have driven in until now. With None there is no page for the new ones."""
+               visited: list[str] | None = None, pace: float = 1.0):
+    """
+    visited is every state you have driven in until now. With None there is no page for the new ones. pace is how fast the
+    sun goes down.
+    """
     super().__init__()
     self._drive = drive
     self._car = car
     self._saved = saved = saved or Saved()
     self._is_metric = ui_state.is_metric
     self._scene = RoadScene(gui_app.width, gui_app.height)
+    self._pace = pace
+    self._opening = SUNSET_SECONDS / pace  # in seconds on the clock
     self._start = rl.get_time()
 
     self._pages: list[Callable[[rl.Rectangle, float], None]] = [self._render_recap]
@@ -141,11 +158,13 @@ class DriveGoodbye(Widget):
     if smooth_score:
       self._pages.append(self._render_smooth)
     self._page = 0
-    self._page_start = self._start + SUNSET_SECONDS
+    self._page_start = self._start + self._opening
 
   @property
   def _elapsed(self) -> float:
-    return rl.get_time() - self._start
+    """Since it came up. SUNSET_SECONDS is always when the recap starts, however fast the sun went down."""
+    passed = rl.get_time() - self._start
+    return passed * self._pace if passed < self._opening else SUNSET_SECONDS + passed - self._opening
 
   @property
   def covers_screen(self) -> bool:
@@ -154,7 +173,7 @@ class DriveGoodbye(Widget):
   def show_event(self):
     super().show_event()
     self._start = rl.get_time()
-    self._page, self._page_start = 0, self._start + SUNSET_SECONDS
+    self._page, self._page_start = 0, self._start + self._opening
     for picture in (self._art, self._map):  # there is time to paint them while the sun goes down
       if picture is not None:
         picture.start()
@@ -178,7 +197,7 @@ class DriveGoodbye(Widget):
 
   def _update_state(self):
     super()._update_state()
-    if ui_state.ignition:
+    if ui_state.ignition and not clear_in_park():
       self._close()
     elif self._page == self._art_page:  # nothing is left of it at the end, so it is never the one that stays
       if rl.get_time() - self._page_start >= drive_art.SECONDS:
@@ -189,7 +208,7 @@ class DriveGoodbye(Widget):
   def _handle_mouse_release(self, mouse_pos: MousePos):
     super()._handle_mouse_release(mouse_pos)
     if self._elapsed < SUNSET_SECONDS:
-      self._start = rl.get_time() - SUNSET_SECONDS
+      self._start = rl.get_time() - self._opening
       self._page_start = rl.get_time()
     else:
       self._next_page()
@@ -374,36 +393,67 @@ class DriveGoodbye(Widget):
     return smooth((count - marks[0] / last) / 0.08) if marks else count
 
 
-def save(drive: Drive) -> Saved | None:
-  """Adds the drive to what the device remembers. Whatever goes wrong with that, the recap still comes up."""
-  if not (ui_state.drive_records or ui_state.smooth_score):
-    return None
-  try:
-    today = None
-    position = last_position(ui_state.params.get("LastGPSPositionFused"))
-    if position is not None and system_time_valid():
-      local = local_time(datetime.datetime.now(datetime.UTC), position[1])
-      today = local.date() if local is not None else None
-    log = DriveLog.load(ui_state.params.get(LOG_PARAM))
-    saved = log.add(drive, today, records=ui_state.drive_records, smooth=ui_state.smooth_score)
-    ui_state.params.put(LOG_PARAM, log.dump())
-    return saved
-  except Exception:
-    cloudlog.exception("drive log: could not save the drive")
-    return None
+class DriveEnd:
+  """Watches for the end of a drive. Saves it, and brings the recap up over the main screen."""
 
+  def __init__(self, main: Widget):
+    self._main = main
+    self._log_before: Any = None  # what the device remembered before this drive
+    self._shown = 0.0  # meters. How long this drive was the last time there was a recap of it
+    self._waiting: tuple[Drive, Saved | None] | None = None
 
-def show_if_drive_ended(main: Widget) -> None:
-  """Called every frame. Comes up over the main screen only, so it never lands on settings or a dialog you have open."""
-  drive = ui_state.drive_tracker.take_finished()
-  if drive is None or ui_state.is_body or not worth_showing(drive):
-    return
-  saved = save(drive)
-  if not ui_state.drive_recap or gui_app.get_active_widget() is not main:
-    return
-  CP = ui_state.CP
-  car = ""
-  if CP is not None and rules.car_known(CP):
-    car = rules.car_name(CP.carFingerprint, CP.brand, rules.load_platforms(), ui_state.params.get("CarPlatformBundle"))
-  gui_app.push_widget(DriveGoodbye(drive, car, saved, smooth_score=ui_state.smooth_score, art=ui_state.drive_art,
-                                   visited=ui_state.state_watch.visited if ui_state.state_lines else None))
+  def update(self) -> None:
+    """Called every frame."""
+    drive = ui_state.drive_tracker.take_finished()
+    if drive is not None:
+      self._waiting = self._arrived(drive)
+    if self._waiting is not None:
+      self._show(*self._waiting)
+
+  def _arrived(self, drive: Drive) -> tuple[Drive, Saved | None] | None:
+    if not drive.again:
+      self._log_before, self._shown = None, 0.0
+    if ui_state.is_body or not worth_showing(drive):
+      return None
+    saved = self._save(drive)
+    # moving the car to another spot is no reason for another recap
+    return (drive, saved) if ui_state.drive_recap and drive.distance >= self._shown + MIN_DISTANCE else None
+
+  def _show(self, drive: Drive, saved: Saved | None) -> None:
+    if ui_state.ignition and ui_state.parked and not clear_in_park():
+      return  # after the alert
+    self._waiting = None
+    # over the main screen only, so it never lands on settings or a dialog you have open
+    if (ui_state.ignition and not ui_state.parked) or gui_app.get_active_widget() is not self._main:
+      return
+    self._shown = drive.distance
+    CP = ui_state.CP
+    car = ""
+    if CP is not None and rules.car_known(CP):
+      car = rules.car_name(CP.carFingerprint, CP.brand, rules.load_platforms(), ui_state.params.get("CarPlatformBundle"))
+    gui_app.push_widget(DriveGoodbye(drive, car, saved, smooth_score=ui_state.smooth_score, art=ui_state.drive_art,
+                                     visited=ui_state.state_watch.visited if ui_state.state_lines else None,
+                                     pace=PARK_PACE if ui_state.ignition else 1.0))
+
+  def _save(self, drive: Drive) -> Saved | None:
+    """
+    Adds the drive to what the device remembers. When you drive on after park, the longer drive takes the place of the
+    shorter one. Whatever goes wrong with that, the recap still comes up.
+    """
+    if not (ui_state.drive_records or ui_state.smooth_score):
+      return None
+    try:
+      today = None
+      position = last_position(ui_state.params.get("LastGPSPositionFused"))
+      if position is not None and system_time_valid():
+        local = local_time(datetime.datetime.now(datetime.UTC), position[1])
+        today = local.date() if local is not None else None
+      if self._log_before is None:
+        self._log_before = ui_state.params.get(LOG_PARAM) or {}
+      log = DriveLog.load(self._log_before)
+      saved = log.add(drive, today, records=ui_state.drive_records, smooth=ui_state.smooth_score)
+      ui_state.params.put(LOG_PARAM, log.dump())
+      return saved
+    except Exception:
+      cloudlog.exception("drive log: could not save the drive")
+      return None

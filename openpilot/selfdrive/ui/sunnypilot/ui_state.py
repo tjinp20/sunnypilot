@@ -73,6 +73,7 @@ class UIStateSP:
     self.screensaver_enabled: bool = False
 
     self.drive_tracker = DriveTracker()
+    self.parked: bool = False  # in park with the car still on
     self.drive_recap: bool = True
     self.engage_glow: bool = True
     self.car_looks: bool = True
@@ -132,13 +133,15 @@ class UIStateSP:
     live = self.started and self.received_since_started("carState")
     car_state, selfdrive_state = self.sm["carState"], self.sm["selfdriveState"]
     now, alert_type = time.monotonic(), selfdrive_state.alertType if live else ""
+    self.parked = live and car_state.standstill and car_state.gearShifter == GearShifter.park
     # some cars do not report the speed on their dashboard
     self.drive_tracker.update(now, self.ignition, self.started,
                               speed=car_state.vEgo if live else 0.0, shown_speed=(car_state.vEgoCluster or car_state.vEgo) if live else 0.0,
                               steering=live and self.lateral_active(self),
                               alert_type=alert_type, alert_status=selfdrive_state.alertStatus.raw if live else 0,
                               accel=car_state.aEgo if live else 0.0,
-                              car_ahead=self.sm["radarState"].leadOne.present, speed_limit=self._speed_limit() if live else 0.0)
+                              car_ahead=self.sm["radarState"].leadOne.present, speed_limit=self._speed_limit() if live else 0.0,
+                              parked=self.parked)
     self._explain_speed(now, live)
     self._follow_place(now, live)
 

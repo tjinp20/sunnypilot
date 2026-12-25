@@ -45,7 +45,7 @@ class TestDriveWatch(OpenpilotTestCase):
     for name, value in {"sm": fake_sm, "params": self.params, "started": True, "ignition": True, "received_since_started": lambda service: True,
                         "is_metric": False, "has_longitudinal_control": False, "has_icbm": True, "drive_tracker": DriveTracker(),
                         "speed_sign": SpeedSign(), "slowdown": Slowdown(), "state_watch": self.watch, "drive_art": True, "state_lines": True,
-                        "_place_time": float("-inf"), "_was_live": False}.items():
+                        "_place_time": float("-inf"), "_was_live": False, "parked": False}.items():
       self.patch(mock.patch.object(ui_state, name, value))
     self.patch(mock.patch.object(ui_state_sp, "time", SimpleNamespace(monotonic=lambda: self.now)))
     self.patch(mock.patch("openpilot.selfdrive.ui.sunnypilot.ui_state.latest_gps_source", lambda sm: self.gps))
@@ -136,6 +136,22 @@ class TestDriveWatch(OpenpilotTestCase):
       self.run_for(0.2)
     drive = ui_state.drive_tracker.take_finished()
     assert drive is not None and drive.places == [] and drive.new_states == [] and self.watch.visited == []
+
+  def test_in_park(self):
+    car = self.messages["carState"]
+    self.run_for(100)
+    for gear, standstill, parked in (("drive", True, False), ("park", False, False), ("park", True, True), ("reverse", True, False)):
+      car.gearShifter, car.standstill, car.vEgo = gear, standstill, 0.0
+      self.run_for(0.1)
+      assert ui_state.parked == parked
+    assert ui_state.drive_tracker.take_finished() is None
+    car.gearShifter = "park"
+    self.run_for(2)
+    drive = ui_state.drive_tracker.take_finished()
+    assert drive is not None and drive.distance > 2000
+    ui_state.started = False  # the message is still there, but it is an old one
+    self.run_for(0.1)
+    assert not ui_state.parked
 
   def test_without_gps(self):
     self.gps = None

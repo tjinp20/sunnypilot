@@ -232,6 +232,12 @@ def minutes_text(seconds: float) -> str:
   return tr("{n} min").format(n=minutes) if minutes < 60 else f"{minutes // 60}:{minutes % 60:02d} h"
 
 
+def street_name() -> str:
+  """Empty without GPS: the map then still has the street of where you were before."""
+  known = ui_state.road_name_toggle and ui_state.received_since_started('liveMapDataSP') and ui_state.sm.valid['liveMapDataSP']
+  return str(ui_state.sm['liveMapDataSP'].roadName).strip() if known else ""
+
+
 def current_note() -> tuple[Note, str] | None:
   """The one worth telling right now, with its words. A reason for slowing down goes first."""
   slowdown, traffic = ui_state.slowdown, ui_state.drive_tracker.traffic
@@ -419,13 +425,12 @@ class StatusStrip(Widget):
     if helper.stopped is not None:
       self._waited = helper.stopped  # stays while the timer fades out
 
-    named = ui_state.road_name_toggle and ui_state.received_since_started('liveMapDataSP')
     if not ui_state.road_name_toggle:
       self._road.forget()
     note = current_note() if live else None
     if note is not None:
       self._note_words[note[0]] = note[1]  # stays while the note fades out
-    self._road.update(now, str(ui_state.sm['liveMapDataSP'].roadName).strip() if named else "", self._dt, jump, note[0] if note is not None else None)
+    self._road.update(now, street_name(), self._dt, jump, note[0] if note is not None else None)
 
     sign = ui_state.speed_sign
     shown = live and ui_state.speed_limit_sign and ui_state.speed_limit_mode != SpeedLimitMode.off
