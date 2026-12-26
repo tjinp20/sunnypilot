@@ -157,5 +157,9 @@ def build() -> None:
   if returncode != 0:
     fail(spinner, "openpilot failed to build", b"\n".join(compile_output).decode('utf8', 'replace'))
 
+  # sunnypilot: the loading screen stays until the interface has something to show
+  if AGNOS and HARDWARE.get_device_type() == "mici":
+    spinner.hand_over()
+
 if __name__ == "__main__":
   build()

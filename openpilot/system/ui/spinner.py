@@ -6,6 +6,7 @@ import traceback
 
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.sunnypilot.lib.hand_over import LEAVE, HandOver
 from openpilot.system.ui.text import wrap_text
 from openpilot.system.ui.widgets import Widget
 
@@ -117,9 +118,13 @@ def make_spinner():
 def main():
   gui_app.init_window("Spinner")
   spinner = make_spinner()
+  hand_over = HandOver()
   text = None
   for _ in gui_app.render():
     text_list = _read_stdin()
+    if LEAVE in text_list:
+      hand_over.start()
+      text_list = ["100"]  # all done, the sun comes up while the next screen gets ready
     if text_list:
       text = text_list[-1]
       spinner.set_text(text)
@@ -134,6 +139,10 @@ def main():
       spinner = Spinner()
       if text is not None:
         spinner.set_text(text)
+
+    if hand_over.over:
+      gui_app.request_close()  # after this picture
+  hand_over.keep_picture()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import os
 import subprocess
+import traceback
 from openpilot.common.basedir import BASEDIR
 
 
@@ -26,6 +27,18 @@ class Spinner:
 
   def update_progress(self, cur: float, total: float):
     self.update(str(round(100 * cur / total)))
+
+  def hand_over(self):
+    """sunnypilot: leaves it on the screen, and the program that draws next ends it. See hand_over.py"""
+    if self.spinner_proc is None or self.spinner_proc.stdin is None or self.spinner_proc.poll() is not None:
+      return
+    try:
+      from openpilot.system.ui.sunnypilot.lib import hand_over
+      hand_over.leave(self.spinner_proc.pid)
+      self.update(hand_over.LEAVE)
+      self.spinner_proc = None
+    except Exception:  # then it is closed as always
+      traceback.print_exc()
 
   def close(self):
     if self.spinner_proc is not None:

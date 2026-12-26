@@ -21,6 +21,7 @@ from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.multilang import FONT_FALLBACK_LANGUAGES, TRANSLATIONS_DIR, multilang
 from openpilot.common.realtime import Ratekeeper
 
+from openpilot.system.ui.sunnypilot.lib import hand_over
 from openpilot.system.ui.sunnypilot.lib.application import GuiApplicationExt
 if TYPE_CHECKING:
   from openpilot.system.ui.widgets import Widget
@@ -654,7 +655,10 @@ class GuiApplication(GuiApplicationExt):
         if self._grid_size > 0:
           self._draw_grid()
 
+        # sunnypilot: the loading screen may still be up. It stays until the first picture is there
+        loading_screen = hand_over.take_over() if self._frame == 0 else None
         rl.end_drawing()
+        hand_over.finish(loading_screen)
 
         self._frame += 1
 
