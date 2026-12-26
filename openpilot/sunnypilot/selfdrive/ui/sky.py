@@ -62,7 +62,11 @@ def darkness(now_utc: datetime.datetime | None, position: tuple[float, float] | 
   """0 by day, 1 at night, in between at dusk and dawn. Day when the time or the place is not known."""
   if now_utc is None or position is None:
     return 0.0
-  height, _ = sun_height(now_utc, *position)
+  return darkness_at(sun_height(now_utc, *position)[0])
+
+
+def darkness_at(height: float) -> float:
+  """height is that of the sun, in degrees."""
   t = max(0.0, min(1.0, (DARKENS_FROM - height) / (DARKENS_FROM - DARK_BELOW)))
   return t * t * (3 - 2 * t)
 

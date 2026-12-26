@@ -144,6 +144,31 @@ class TestMiciHomeWelcome(OpenpilotTestCase):
     assert self._refreshed(season_scenes=False)._moon_phase is None
     assert self._refreshed(clock=False)._moon_phase is None
 
+  def _starting(self, **now):
+    """Two seconds after the car was turned on, with the greeting in full swing and nothing from the car yet."""
+    home = object.__new__(MiciHomeWelcome)
+    home._rect = rl.Rectangle(now.get("x", 0), 0, 536, 240)
+    home._wake_pending, home._wake_start = False, now.get("words")
+    home._car_picture = mock.Mock(settled=lambda at: now.get("parked", False))
+    sm = {"carState": SimpleNamespace(standstill=now.get("standstill", False))}
+    with mock.patch.object(ui_state, "sm", sm), mock.patch.object(ui_state, "received_since_started", lambda service: "standstill" in now), \
+         mock.patch.object(type(ui_state), "engaged", now.get("engaged", False)), \
+         mock.patch.object(home_welcome, "get_alert", return_value=now.get("alert")):
+      return home.keeps_the_screen(now.get("since", 2.0))
+
+  def test_the_greeting_plays_to_its_end(self):
+    assert self._starting()  # the car is still pulling up
+    assert self._starting(words=1.0, parked=True)  # the words are still coming in
+    assert not self._starting(parked=True)
+    assert self._starting(standstill=True)  # the car is on and stands still
+
+  def test_nothing_waits_for_the_greeting(self):
+    assert not self._starting(standstill=False)  # you drive off
+    assert not self._starting(engaged=True)
+    assert not self._starting(alert=object())
+    assert not self._starting(since=home_welcome.LONGEST_GREETING + 0.1)
+    assert not self._starting(x=-400)  # you swiped to the driving screen yourself
+
   def _home(self, alert_count: int):
     home = object.__new__(MiciHomeWelcome)
     home._rect = rl.Rectangle(0, 0, 536, 240)

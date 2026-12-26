@@ -8,7 +8,8 @@ The places the comma four's drawn road can go through: mountains, a coast, a des
 
 A world is a picture along the horizon that turns with the road, things that stand beside the road, and the colors of the light.
 The pictures are painted here with numpy, once, so there are no image files. Putting them on the screen is up to drawn_road.py.
-By day a world looks the same at any hour, and after sunset all of them go dark, because this is a screen in a car at night.
+Through the day a world looks the same. While the sun is low the sky takes on the colors outside, after that all of them go dark, because
+this is a screen in a car at night, and in the rain they are gray.
 """
 import math
 import random
@@ -20,6 +21,7 @@ import numpy as np
 from openpilot.system.ui.sunnypilot.widgets.road_scene import DAY, NIGHT, RGB, SUNSET, WHITE, Look, blend, mix
 
 DEFAULT_WORLD = "mountains"
+SHUFFLE = "shuffle"  # another one for every drive
 
 ROUND, HIGH = 1072, 48  # px, how wide the picture along the horizon is until it starts over, and how far it reaches up
 LIGHTS_HIGH = 44  # px, of the northern lights
@@ -351,6 +353,7 @@ class World:
   dark_tint: RGB = IN_THE_DARK  # and on them and the backdrop after sunset
   moon: bool = True  # after dark
   sun: float = 70.0  # px right of the middle
+  air: float = 1.0  # how much sunrise, sunset and rain there is
   sea: bool = False  # right of the road
   lights: bool = False  # in the northern sky
   earth: bool = False
@@ -392,15 +395,15 @@ WORLDS = {
     (Row(*[tuple(Thing(building(i, wall), 12.4, 23, (0.7, 1.15), (15.2, 18.2)) for i, wall in enumerate(((44, 40, 78), (58, 42, 72), (36, 44, 80))))] * 2,
          every=15, solid=True),
      Row((Thing(lamp(1), 6.2, 10.0, (1, 1), (1.2, 1.2)),), (Thing(lamp(-1), 6.2, 10.0, (1, 1), (1.2, 1.2)),), every=30)),
-    dark_tint=STILL_LIT, moon=False),
+    dark_tint=STILL_LIT, moon=False, air=0.9),
   "winter": World(
     replace(NIGHT, top=(6, 12, 40), low=(34, 60, 104), ground=(150, 168, 208), road=(48, 54, 78), edge=(206, 218, 240), dash=WHITE), paint_winter,
-    (along(Thing(pine(True), 4.4, 8.8), every=15),), tint=(150, 166, 214), moon=False, lights=True, falling="snow"),
+    (along(Thing(pine(True), 4.4, 8.8), every=15),), tint=(150, 166, 214), moon=False, air=0.8, lights=True, falling="snow"),
   "moon": World(
     replace(NIGHT, top=(2, 2, 6), low=(6, 6, 12), ground=(148, 148, 154), road=(92, 92, 100), edge=(236, 236, 240), dash=WHITE), paint_moon,
     (along(rocks((176, 176, 182), (96, 96, 104), (0.7, 1.8), (4.6, 15.6)), rocks((160, 160, 166), (86, 86, 94), (0.4, 1.0), (3.6, 9.1)),
            *[rocks((168, 168, 174), (90, 90, 98), (0.5, 1.5), (5.6, 16.6))] * 6, Thing(flag, 2.4, 3.2, (1, 1), (4.2, 5.2)), every=16),),
-    moon=False, earth=True),
+    moon=False, air=0.0, earth=True),
 }
 
 
@@ -411,16 +414,92 @@ def after_dark(look: Look) -> Look:
   return replace(NIGHT, **colors, stars=max(look.stars, 0.9))
 
 
-def look_of(world: World, darkness: float) -> Look:
-  """darkness is 0 by day and 1 at night."""
-  return blend(world.look, after_dark(world.look), darkness)
+@dataclass(frozen=True)
+class Light:
+  """The light outside."""
+  darkness: float = 0.0  # 0 by day, 1 at night
+  sun: float | None = None  # degrees above the horizon, None when nobody knows
+  climbing: bool = False  # before noon
+  rain: float = 0.0  # up to 1
 
 
-def light_on(world: World, darkness: float) -> tuple[RGB, RGB]:
+# from a while before sunset until the end of dusk, by how high the sun is, and the same for the morning, from the bottom to the top.
+# How much of it there is, the sky at its top and at the horizon, the glow around the sun, and the light on everything below
+SUN_AT = (-9.0, -6.0, -3.0, 0.0, 4.0, 10.0)
+HOW_MUCH = (0.0, 0.7, 1.0, 1.0, 0.85, 0.0)
+EVENING = (((8, 8, 26), (20, 18, 54), (50, 34, 98), (88, 62, 138), (92, 104, 172), (70, 110, 180)),
+           ((30, 20, 54), (112, 58, 112), (236, 92, 118), (255, 132, 78), (255, 196, 118), (255, 214, 150)),
+           ((110, 40, 90), (150, 60, 110), (240, 84, 96), (255, 120, 60), (255, 196, 110), (255, 226, 170)),
+           ((240, 226, 250), (236, 214, 240), (246, 198, 204), (255, 206, 172), (255, 230, 198), WHITE))
+MORNING = (((8, 10, 30), (24, 28, 72), (56, 62, 128), (96, 112, 180), (98, 146, 208), (80, 130, 200)),
+           ((26, 24, 58), (100, 74, 130), (240, 134, 146), (255, 172, 138), (255, 218, 168), (255, 228, 190)),
+           ((100, 50, 100), (150, 80, 130), (246, 120, 124), (255, 160, 110), (255, 214, 150), (255, 236, 190)),
+           ((236, 228, 250), (230, 216, 244), (244, 206, 214), (255, 216, 194), (255, 236, 214), WHITE))
+
+
+def low_sun(world: World, light: Light) -> tuple[float, RGB, RGB, RGB, RGB]:
+  """What the sun does to the sky while it is low: see above."""
+  if light.sun is None:
+    return 0.0, WHITE, WHITE, WHITE, WHITE
+  sun = light.sun
+
+  def now(steps) -> RGB:
+    red, green, blue = (float(np.interp(sun, SUN_AT, [step[c] for step in steps])) for c in range(3))
+    return red, green, blue
+  top, low, glow, below = MORNING if light.climbing else EVENING
+  return float(np.interp(sun, SUN_AT, HOW_MUCH)) * world.air, now(top), now(low), now(glow), now(below)
+
+
+def _through(light: RGB, tint: RGB, strength: float) -> RGB:
+  """A color in a colored light."""
+  return mix(tint, (tint[0] * light[0] / 255, tint[1] * light[1] / 255, tint[2] * light[2] / 255), strength)
+
+
+def _gray(tint: RGB, light: float) -> RGB:
+  """The color of a rain cloud that is as bright as this."""
+  bright = (0.30 * tint[0] + 0.59 * tint[1] + 0.11 * tint[2]) * light
+  return bright * 0.94, bright * 0.99, bright * 1.09
+
+
+def look_of(world: World, light: Light) -> Look:
+  look = blend(world.look, after_dark(world.look), light.darkness)
+  strength, top, low, glow, below = low_sun(world, light)
+  if strength > 0:
+    height = look.height
+    if world.look.height > 0 and light.sun is not None:  # where it does not show by day, it does not come out in the evening either
+      height = float(np.interp(light.sun, (-1.5, 0.0, 10.0), (-0.5, 0.45, world.look.height)))
+    look = replace(look, top=mix(look.top, top, strength), low=mix(look.low, low, strength), glow=mix(look.glow, glow, strength),
+                   sun=mix(look.sun, mix(glow, WHITE, 0.45), strength), ground=_through(below, look.ground, strength),
+                   road=_through(below, look.road, strength), height=height, shine=look.shine + (0.85 - look.shine) * strength,
+                   stars=look.stars * (1 - 0.7 * strength))
+  if (rain := light.rain * world.air) > 0:
+    clouds = math.sqrt(rain)  # even a little rain comes from a gray sky
+    look = replace(look, top=mix(look.top, _gray(look.top, 0.95), 0.92 * clouds), low=mix(look.low, _gray(look.low, 0.72), 0.88 * clouds),
+                   ground=mix(look.ground, _gray(look.ground, 0.72), 0.55 * rain), road=mix(look.road, _gray(look.road, 0.62), 0.80 * rain),
+                   shine=look.shine * (1 - clouds) ** 2, stars=look.stars * (1 - clouds))
+  return look
+
+
+def in_light(world: World, light: Light, tint: RGB) -> RGB:
+  """A color with the low sun or the rain on it."""
+  strength, *_, below = low_sun(world, light)
+  return _through((190, 200, 216), _through(below, tint, strength), light.rain * world.air)
+
+
+def light_on(world: World, light: Light) -> tuple[RGB, RGB]:
   """What the backdrop and the things beside the road are tinted with."""
   dark = (world.dark_tint[0] / 255, world.dark_tint[1] / 255, world.dark_tint[2] / 255)
   things = (world.tint[0] * dark[0], world.tint[1] * dark[1], world.tint[2] * dark[2])
-  return mix(WHITE, world.dark_tint, darkness), mix(world.tint, things, darkness)
+  return (in_light(world, light, mix(WHITE, world.dark_tint, light.darkness)), in_light(world, light, mix(world.tint, things, light.darkness)))
+
+
+def next_world(seen: str | None) -> tuple[str, str]:
+  """A world for a new drive, and what to remember for the one after it. All of them get their turn before any of them comes back."""
+  before = [name for name in (seen or "").split(",") if name in WORLDS]
+  if len(set(before)) == len(WORLDS):
+    before = before[-1:]  # not the same one twice in a row
+  name = random.choice([name for name in WORLDS if name not in before])
+  return name, ",".join([*before, name])
 
 
 def paint_backdrop(world: World, scale: int) -> np.ndarray:

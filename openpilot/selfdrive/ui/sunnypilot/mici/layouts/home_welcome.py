@@ -28,6 +28,7 @@ from openpilot.selfdrive.ui.mici.layouts.home import WAKE_TITLE, WAKE_VERSION
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import car_on_road, my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.still_picture import StillPicture, in_place
+from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_hour, moon_phase, sun_height
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
@@ -36,6 +37,7 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.road_scene import DUSK, NIGHT_HOUR, SUNRISE_HOUR, SUNSET_HOUR, Look, RoadScene, look_at
 
 REFRESH_INTERVAL = 2.0  # seconds between looks at the clock, the car and the last position
+LONGEST_GREETING = 9.0  # seconds. The first alert about a start that takes too long comes after ten
 
 LEFT = 16  # where the text starts, in the comma four's 536x240 pixels
 GREETING_Y = 6
@@ -191,6 +193,22 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
   def play_wake_animation(self):
     super().play_wake_animation()
     self._car_picture.arrive()
+
+  def _greeting_plays(self) -> bool:
+    """The words and icons come in and your car pulls up, until it is off the brakes."""
+    return self._wake_pending or self._wake_start is not None or not self._car_picture.settled(rl.get_time())
+
+  def keeps_the_screen(self, since: float) -> bool:
+    """
+    Whether the driving screen waits for the greeting to end. since is how many seconds ago the car was turned on.
+    It never waits while the car moves, once sunnypilot is on, or when there is an alert to show.
+    """
+    if since > LONGEST_GREETING or abs(self.rect.x) >= self.rect.width / 2:
+      return False
+    moving = ui_state.received_since_started("carState") and not ui_state.sm["carState"].standstill
+    if moving or ui_state.engaged or get_alert(ui_state.sm) is not None:
+      return False
+    return self._greeting_plays()
 
   def _alert_count(self) -> int:
     return self._alert_count_callback() if self._alert_count_callback else 0

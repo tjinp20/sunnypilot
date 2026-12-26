@@ -316,7 +316,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DeviceBootMode", {PERSISTENT | BACKUP, INT, "0"}},
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
     {"DrawnRoad", {PERSISTENT | BACKUP, BOOL, "0"}},  // comma four: a drawn road with your car on it instead of the camera picture
-    {"DrawnRoadWorld", {PERSISTENT | BACKUP, STRING, "mountains"}},  // comma four: what the drawn road goes through, one of WORLDS in road_worlds.py
+    {"DrawnRoadWorld", {PERSISTENT | BACKUP, STRING, "mountains"}},  // comma four: what the drawn road goes through, one of WORLDS in road_worlds.py, or shuffle
+    {"DrawnRoadSeen", {PERSISTENT, STRING}},  // comma four: with shuffle, the worlds that already had their turn
+    {"DrawnRoadSideRoads", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the roads on the map that meet yours, on the drawn road
     {"DriveArt", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the line of the drive as light after you park. Never saved
     {"DriveLog", {PERSISTENT | DONT_LOG, JSON}},  // comma four: daily totals and bests for the drive recap. No places, and it never leaves the device
     {"DriveRecap", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the sunset and the recap of the drive when you park

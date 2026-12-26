@@ -25,7 +25,9 @@ from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
 from openpilot.sunnypilot.selfdrive.ui.home_place import PARAM as HOME_PARAM, Whereabouts, dump_home, load_home
+from openpilot.sunnypilot.selfdrive.ui.map_roads import MapRoads
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place
+from openpilot.sunnypilot.selfdrive.ui.rain_watch import RainWatch
 from openpilot.sunnypilot.selfdrive.ui.sky import darkness, last_position, sun_height
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign
 from openpilot.sunnypilot.selfdrive.ui.states import PARAM as STATES_PARAM, StateWatch, dump_visited, load_visited
@@ -89,6 +91,7 @@ class UIStateSP:
     self.night_strip: bool = True
     self.darkness: float = 0.0  # 0 by day, 1 at night
     self.sun: float | None = None  # its height in degrees, None when the time or the place is not known
+    self.sun_climbing: bool = False  # before noon
     self._sky_time: float = float("-inf")
     self.stop_helper = StopHelper()
     self.car_on_road: bool = True
@@ -105,6 +108,9 @@ class UIStateSP:
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
     self.drawn_road: bool = False
     self.drawn_road_world: str = ""
+    self.rain_watch = RainWatch()
+    self.side_roads: bool = True
+    self.map_roads = MapRoads()
     self.drive_art: bool = True
     self.drive_shots: bool = True
     self.shot_watch = ShotWatch()
@@ -178,8 +184,11 @@ class UIStateSP:
   def _watch_engine(self, now: float, live: bool) -> None:
     if live and not self._was_live:
       self.engine_watch.start_drive()
-    car_known = live and self.electric_glow and self.received_since_started("carParams")
-    self.engine_watch.update(now, self.sm["carParams"].carFingerprint if car_known else "", moving=self.sm["carState"].vEgo > ON_THE_MOVE)
+      self.rain_watch.start_drive()
+    car = str(self.sm["carParams"].carFingerprint) if live and self.received_since_started("carParams") else ""
+    self.engine_watch.update(now, car if self.electric_glow else "", moving=self.sm["carState"].vEgo > ON_THE_MOVE)
+    self.rain_watch.update(now, car if self.drawn_road else "")
+    self.map_roads.run(live and self.drawn_road and self.side_roads)
 
   def _speed_limit(self) -> float:
     resolver = self.sm["longitudinalPlanSP"].speedLimit.resolver
@@ -246,7 +255,7 @@ class UIStateSP:
     now_utc = datetime.datetime.now(datetime.UTC) if system_time_valid() else None
     position = last_position(self.params.get("LastGPSPositionFused"))
     self.darkness = darkness(now_utc, position)
-    self.sun = sun_height(now_utc, *position)[0] if now_utc is not None and position is not None else None
+    self.sun, self.sun_climbing = sun_height(now_utc, *position) if now_utc is not None and position is not None else (None, False)
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):
@@ -335,6 +344,7 @@ class UIStateSP:
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
     self.season_scenes = bool(self.params.get("SeasonScenes", return_default=True))
+    self.side_roads = bool(self.params.get("DrawnRoadSideRoads", return_default=True))
     self.slow_notes = bool(self.params.get("SlowdownNotes", return_default=True))
     self.smooth_score = bool(self.params.get("SmoothScore", return_default=True))
     self.speed_limit_mode = self.params.get("SpeedLimitMode", return_default=True)

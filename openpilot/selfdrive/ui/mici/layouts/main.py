@@ -124,7 +124,7 @@ class MiciMainLayout(Scroller):
       self._drive_end.update()
 
     # FIXME: these two pops can interrupt user interacting in the settings
-    if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
+    if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY and not self._greeting():
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
       self._onroad_time_delay = None
 
@@ -133,6 +133,12 @@ class MiciMainLayout(Scroller):
     if not CS.standstill and self._prev_standstill:
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     self._prev_standstill = CS.standstill
+
+  def _greeting(self) -> bool:
+    """Whether the welcome home screen is still greeting you, with nothing open over it."""
+    if self._onroad_time_delay is None or not gui_app.sunnypilot_ui() or gui_app.get_active_widget() is not self:
+      return False
+    return self._home_layout.keeps_the_screen(rl.get_time() - self._onroad_time_delay)
 
   def _on_interactive_timeout(self):
     # Don't pop if onboarding

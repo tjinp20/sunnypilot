@@ -20,7 +20,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPag
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_shot import saved_shots
 from openpilot.sunnypilot.selfdrive.ui.home_place import HOME_METERS
-from openpilot.sunnypilot.selfdrive.ui.road_worlds import DEFAULT_WORLD
+from openpilot.sunnypilot.selfdrive.ui.road_worlds import DEFAULT_WORLD, SHUFFLE
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place, meters_between
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -122,6 +122,7 @@ ELECTRIC_PARAM = "ElectricGlow"
 HOME_WELCOME_PARAM = "HomeWelcome"
 DRAWN_ROAD_PARAM = "DrawnRoad"
 DRAWN_WORLD_PARAM = "DrawnRoadWorld"
+SIDE_ROADS_PARAM = "DrawnRoadSideRoads"
 
 
 @dataclass(frozen=True)
@@ -219,9 +220,14 @@ DRAWN_SWITCHES = (
   DeviceSwitch(DRAWN_ROAD_PARAM, tr_noop("drawn road"), tr_noop("instead of camera"),
                tr_noop("Shows a drawn road with your car on it instead of the camera picture. The lanes, the bends and up to two cars ahead are what " +
                        "sunnypilot sees. It does not show cars beside or behind you. The camera picture comes back for every warning.")),
+  DeviceSwitch(SIDE_ROADS_PARAM, tr_noop("side roads"), tr_noop("from your maps"),
+               tr_noop("Shows the side streets, forks and ramps that meet your road. They come from the maps you downloaded and from GPS, not from " +
+                       "the camera, so a new road can be missing and they can be a few car lengths off. It is only a picture: the car does " +
+                       "not steer or brake by it.")),
 )
 DRAWN_TITLE, DRAWN_OFF = tr_noop("drawn road"), tr_noop("off")
 # what it goes through: all of road_worlds.WORLDS, with a title and a hint
+SHUFFLE_TEXT = (tr_noop("shuffle"), tr_noop("new every drive"))
 WORLD_TEXT = {
   "mountains": (tr_noop("mountains"), tr_noop("pines and snow")),
   "coast": (tr_noop("coast"), tr_noop("sea and palms")),
@@ -231,6 +237,7 @@ WORLD_TEXT = {
   "winter": (tr_noop("winter"), tr_noop("northern lights")),
   "moon": (tr_noop("moon"), tr_noop("earth in the sky")),
 }
+WORLD_CHOICES = {SHUFFLE: SHUFFLE_TEXT} | WORLD_TEXT
 
 HOME_SWITCHES = (
   DeviceSwitch(HOME_WELCOME_PARAM, tr_noop("welcome home"), tr_noop("when you park"),
@@ -349,7 +356,9 @@ class DrawnRoadPage(SwitchPage):
 
   def __init__(self):
     super().__init__(DRAWN_SWITCHES)
-    self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name)) for name, (title, hint) in WORLD_TEXT.items()}
+    self._toggles[SIDE_ROADS_PARAM].set_visible(lambda: ui_state.drawn_road)
+    self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name))
+                         for name, (title, hint) in WORLD_CHOICES.items()}
     for card in self._world_cards.values():
       card.set_visible(lambda: ui_state.drawn_road)
     self._scroller.add_widgets(list(self._world_cards.values()))
@@ -367,7 +376,7 @@ class DrawnRoadPage(SwitchPage):
 
 def current_world() -> str:
   name = ui_state.params.get(DRAWN_WORLD_PARAM, return_default=True)
-  return name if name in WORLD_TEXT else DEFAULT_WORLD
+  return name if name in WORLD_CHOICES else DEFAULT_WORLD
 
 
 def home_hint() -> HomeHint:
@@ -500,7 +509,7 @@ class MyCarLayoutMici(NavScroller):
     if self._shots_card.get_value() != shots:
       self._shots_card.set_value(shots)
 
-    drawn = tr(WORLD_TEXT[current_world()][0] if params.get_bool(DRAWN_ROAD_PARAM) else DRAWN_OFF)
+    drawn = tr(WORLD_CHOICES[current_world()][0] if params.get_bool(DRAWN_ROAD_PARAM) else DRAWN_OFF)
     if self._drawn_card.get_value() != drawn:
       self._drawn_card.set_value(drawn)
     home = tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)

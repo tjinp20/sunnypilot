@@ -16,7 +16,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts import car_on_road
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.car_on_road import ARRIVE_SECONDS, CarOnRoad
 from openpilot.selfdrive.ui.sunnypilot.tests.test_sunrise_spinner import FakeRaylib
 from openpilot.sunnypilot.selfdrive.ui.car_looks import CAR_LOOKS
-from openpilot.sunnypilot.selfdrive.ui.car_pictures import CAR_PICTURES, TALL, WIDE, paint
+from openpilot.sunnypilot.selfdrive.ui.car_pictures import BELOW, CAR_PICTURES, TALL, WIDE, paint
 from openpilot.system.ui.sunnypilot.widgets import road_scene
 from openpilot.system.ui.sunnypilot.widgets.road_scene import DAY, NIGHT, RoadScene
 
@@ -49,13 +49,31 @@ class TestCarPictures(OpenpilotTestCase):
     body = paint(CAR_PICTURES["HONDA_CRV_6G"], 40)[0].body
     roof = body[:body.shape[0] // 5, 2 * body.shape[1] // 5:3 * body.shape[1] // 5]
     edge = roof[(roof[..., 3] > 20) & (roof[..., 3] < 235)]
-    assert len(edge) and edge[:, :3].min() > 225
+    assert len(edge) and edge[:, :3].min() > 215  # the antenna is white too, in the shade
 
   def test_lights_are_red(self):
     for picture in CAR_PICTURES.values():
       lights = paint(picture, 40)[1].lights
       r, g, b = lights[lights[..., 3] > 250][:, :3].astype(int).T
       assert len(r) and (r > 4 * np.maximum(g, b)).all()
+
+  def test_the_corolla_is_a_nightshade(self):
+    """What is black on it: the lip on the trunk, the antenna and the bumper. And both exhausts are on the right."""
+    body = paint(CAR_PICTURES["TOYOTA_COROLLA_TSS2"], 40)[1].body
+
+    def at(x: float, y: float) -> np.ndarray:
+      return body[round((TALL - BELOW - y) * 120), round((WIDE / 2 + x) * 120)].astype(int)
+    for x, y in ((0.0, 0.985), (0.0, 1.46), (0.0, 0.23), (0.3, 0.23)):
+      assert at(x, y)[:3].max() < 75 and at(x, y)[3] > 200, (x, y)
+    assert at(0.35, 1.02)[:3].min() > 215 and at(0.3, 0.47)[:3].min() > 200
+    ring = [at(side * 0.553, 0.186 + 0.033)[:3].min() for side in (-1, 1)]
+    assert ring[0] < 90 < ring[1]
+
+  def test_every_light_is_on_the_car(self):
+    for name, picture in CAR_PICTURES.items():
+      body = paint(picture, 40)[1].body
+      for x, y in (picture.lamp, picture.signal, picture.third):
+        assert body[round((TALL - BELOW - y) * 120), round((WIDE / 2 + x) * 120), 3] > 200, name
 
 
 class Texture:

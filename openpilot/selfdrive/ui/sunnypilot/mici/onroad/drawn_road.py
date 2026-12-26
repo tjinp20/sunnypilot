@@ -11,7 +11,8 @@ edges and the path from the driving model, up to two cars ahead, your speed, bra
 camera picture back for every alert except the lane change prompt, and whenever this has nothing to go by.
 
 What it cannot show: anything beside or behind you, and which line has gaps. The model only says where a line is, so the dashes just
-show how fast you go. What stands beside the road and along the horizon is decoration, see road_worlds.py.
+show how fast you go. What stands beside the road and along the horizon is decoration, see road_worlds.py. The roads that meet yours come
+from the map and from GPS, not from the camera, see side_roads.py.
 
 The screen draws 60 times a second on one core, so: everything is painted once, all that does not change with the road is kept, and
 many small shapes go to the renderer in one call.
@@ -25,12 +26,13 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import LANE_EDGES, LANE_LINE_COLORS, LANE_LINE_PROB, ModelRenderer, _faded
 from openpilot.selfdrive.ui.onroad.model_renderer import MAX_DRAW_DISTANCE, STOCK_PATH_GRADIENT
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.side_roads import SideRoads
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import detected_car
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.sunnypilot.selfdrive.ui import road_worlds
-from openpilot.sunnypilot.selfdrive.ui.car_pictures import (BELOW, BLACK, CAR_PICTURES, GLASS, GLASS_TOP, PLATE, RED, TALL, WIDE, CarPicture, Pen,
-                                                            paint)
-from openpilot.sunnypilot.selfdrive.ui.road_worlds import HIGH, LIGHTS_HIGH, ROUND, SPRITE_HEIGHTS, WORLDS, Row, Thing, World
+from openpilot.sunnypilot.selfdrive.ui.car_pictures import (BELOW, CAR_PICTURES, CLEAR, LENS, PLATE, RED, RED_TOP, RUBBER, SHADE, SHINE, TALL, TRIM,
+                                                            TRIM_TOP, WIDE, BLACK, GLASS, CarPicture, Pen, paint)
+from openpilot.sunnypilot.selfdrive.ui.road_worlds import HIGH, LIGHTS_HIGH, ROUND, SHUFFLE, SPRITE_HEIGHTS, WORLDS, Light, Row, Thing, World
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 from openpilot.system.ui.sunnypilot.widgets.painted_pictures import PaintedPictures, screen_scale
@@ -64,29 +66,52 @@ HIGH_TORQUE = (255, 115, 0)  # the orange a lane line gets on the camera picture
 CAR_IN_THE_DARK = (150, 155, 180)
 SAND, FOAM, SEA, GLITTER = (214, 158, 122), (255, 226, 208), (104, 66, 134), (255, 190, 124)
 SNOW, LEAF = (236, 242, 255), (232, 128, 44)
+RAIN, SPRAY, WET_AT_NIGHT = (196, 210, 236), (206, 216, 232), (92, 104, 142)
+MIDDLE_LINE = (236, 190, 74)
 
 SUN, GLOW, MOON_SIZE, MOON_GLOW = 12, 74, 7.5, 34  # px
 STARS, FLAKES, LEAVES, GLINTS = 34, 70, 34, 60
+DROPS, SPLASHES = 120, 36  # of rain, in the heaviest
+MIRRORED = 1.15  # m of a car that the wet road shows
+WET_FROM = int(AHEAD.searchsorted(-2.0))  # the sky in the road begins here, next to your car, and grows stronger from there
+WET_UNTIL = (HORIZON + UP * FOCAL / (AHEAD[WET_FROM] - EYE)) / 240  # as a share of the screen from its top
 LIGHT_STEP = 0.02  # the light changes slowly, and mixing its colors takes a while
+SUN_STEP, RAIN_STEP = 0.15, 0.05  # degrees, and the same for the rain
 QUAD = np.array([[-1, -1], [-1, 1], [1, 1], [-1, -1], [1, 1], [1, -1]], np.float32)  # as two triangles
 FULL = np.array([1.0, 1.0], np.float32)
+SEEN_PARAM = "DrawnRoadSeen"
+
+ROOM = 1.5  # m between a road that meets yours and what stands beside it
+CLOSED = 9.0  # m past the end of your road, from where on things stand across it
+EDGE_AT = np.concatenate([np.linspace(AHEAD[0], 30, 12), np.geomspace(30, 175, 14)[1:], AHEAD[-2:]])  # m, for edge lines with gaps
 
 
 def paint_other(p: Pen) -> None:
   """Any other car: nobody knows what is ahead of you, only that something is."""
-  p.shape([(0.56, 0.0), (0.88, 0.0), (0.88, 0.48), (0.56, 0.48)], BLACK, 0.03, both=False)
-  p.shape([(0.0, 1.52), (0.46, 1.51), (0.61, 1.43), (0.77, 1.08), (0.90, 0.96), (0.92, 0.68), (0.90, 0.28), (0.78, 0.22), (0.0, 0.22)],
-          (92, 98, 110), 0.03, shade=(148, 154, 166))
-  p.shape([(0.0, 1.44), (0.44, 1.43), (0.55, 1.37), (0.68, 1.08), (0.0, 1.06)], GLASS, 0.03, shade=GLASS_TOP)
-  p.shape([(0.0, 0.46), (0.88, 0.48), (0.89, 0.30), (0.76, 0.22), (0.0, 0.22)], (40, 42, 50), 0.025)
-  p.shape([(0.0, 0.78), (0.16, 0.78), (0.16, 0.66), (0.0, 0.66)], PLATE, 0.008)
+  p.shape([(0.62, 0.32), (0.62, 0.03), (0.65, 0.0), (0.86, 0.0), (0.885, 0.04), (0.90, 0.34)], RUBBER, 0.015, both=False, shade=BLACK)
+  p.shape([(0.0, 0.26), (0.52, 0.26), (0.46, 0.15), (0.0, 0.15)], BLACK, 0.02)
+  p.shape([(0.64, 1.08), (0.64, 1.16), (0.78, 1.165), (0.83, 1.14), (0.835, 1.095), (0.81, 1.07)], TRIM, 0.012, both=False, shade=TRIM_TOP)
+  p.shape([(0.0, 1.50), (0.28, 1.494), (0.45, 1.470), (0.54, 1.420), (0.63, 1.320), (0.72, 1.160), (0.79, 1.040), (0.85, 0.960), (0.89, 0.820),
+           (0.915, 0.660), (0.910, 0.480), (0.89, 0.24), (0.74, 0.20), (0.0, 0.20)], (98, 105, 120), 0.014, shade=(172, 179, 192))
+  p.light(0.96, 0.56, 0.36, 0.60, (52, 57, 70), 0.55)
+  p.light(0.0, 1.045, 0.74, 0.050, SHINE, 0.45)
+  p.light(0.0, 0.560, 0.80, 0.060, SHADE, 0.45)
+  p.light(0.0, 0.500, 0.80, 0.045, SHINE, 0.35)
+  p.line([(0.66, 0.80), (0.63, 0.66), (0.56, 0.585), (0.0, 0.575)], (62, 67, 80), 0.012, 0.8)
+  p.shape([(0.0, 0.40), (0.66, 0.40), (0.75, 0.33), (0.79, 0.20), (0.0, 0.20)], TRIM, 0.012, shade=TRIM_TOP)
+  p.shape([(0.0, 1.405), (0.46, 1.395), (0.525, 1.350), (0.61, 1.225), (0.675, 1.105), (0.0, 1.090)], BLACK, 0.012)
+  p.shape([(0.0, 1.375), (0.43, 1.366), (0.475, 1.330), (0.555, 1.160), (0.52, 1.125), (0.0, 1.115)], GLASS, 0.020, shade=(96, 110, 130))
+  p.shape([(0.54, 0.975), (0.82, 0.985), (0.875, 0.845), (0.84, 0.790), (0.54, 0.800)], LENS, 0.010, both=False)
+  p.shape([(0.555, 0.862), (0.70, 0.862), (0.70, 0.815), (0.555, 0.815)], CLEAR, 0.006, both=False)
+  p.shape([(0.0, 0.800), (0.155, 0.800), (0.155, 0.650), (0.0, 0.650)], PLATE, 0.008)
 
 
 def light_other(p: Pen) -> None:
-  p.shape([(0.52, 0.94), (0.86, 0.95), (0.88, 0.80), (0.54, 0.80)], RED, 0.012, both=False)
+  p.shape([(0.552, 0.960), (0.812, 0.972), (0.862, 0.846), (0.836, 0.804), (0.716, 0.806), (0.716, 0.876), (0.552, 0.876)], RED, 0.008, both=False,
+          shade=RED_TOP)
 
 
-OTHER = CarPicture(paint_other, light_other, (0.72, 0.87))
+OTHER = CarPicture(paint_other, light_other, (0.72, 0.89))
 OTHER_SCALES = (9, 18, 34)  # px per meter
 
 
@@ -220,10 +245,10 @@ class DrawnRoad(ModelRenderer):
     stars = star_field(gui_app.width, HORIZON * 1.9, STARS)
     self._star_corners = np.concatenate([QUAD * 0.85 * size + (at.x, at.y) for at, size, _ in stars]).astype(np.float32)
     self._star_phase = np.array([phase for _, _, phase in stars])
-    self._bits = np.random.default_rng(6).random((max(FLAKES, LEAVES, GLINTS), 4))  # snow, leaves, sunlight on the water
+    self._bits = np.random.default_rng(6).random((max(2 * FLAKES, LEAVES, GLINTS, DROPS), 4))  # snow, leaves, rain, sunlight on the water
 
     self._others = [OtherCar(), OtherCar()]
-    self._eye_side, self._push, self._brake = Follow(0.55), Follow(0.45), Follow(0.08)
+    self._eye_side, self._push, self._brake, self._rain = Follow(0.55), Follow(0.45), Follow(0.08), Follow(2.5)
     self._x0 = 0.0  # the middle of the picture, in px
     self._travel = self._heading = 0.0
     self._last = float("-inf")
@@ -231,8 +256,13 @@ class DrawnRoad(ModelRenderer):
     self._edges: list[np.ndarray] = []
     self._way = np.zeros_like(AHEAD)
     self._path_colors: Gradient | None = None
+    self._side_roads = SideRoads()
+    self._side_points, self._side_x = np.empty((0, 2), np.float32), np.empty(0)  # everything about them on the screen, and how far ahead it is
+    self._side_shown: list[int] = []  # the ones in view
     self._dark = self._night = 0.0
-    self._light: float | None = None  # the darkness the colors are mixed for
+    self._light: Light | None = None  # what the colors are mixed for
+    self._wet = 0.0  # how wet the road is
+    self._shuffled = ""  # the world of this drive
     self._tint: dict[str, rl.Color] = {}
     self._things_tint: list[rl.Color] = []
 
@@ -254,12 +284,21 @@ class DrawnRoad(ModelRenderer):
     self._gave_up = True
 
   def _next_drive(self) -> None:
-    self._gave_up = False
+    self._gave_up, self._shuffled = False, ""
+
+  def _world_name(self) -> str:
+    name = ui_state.drawn_road_world
+    if name != SHUFFLE:
+      return name if name in WORLDS else road_worlds.DEFAULT_WORLD
+    if not self._shuffled:
+      self._shuffled, seen = road_worlds.next_world(ui_state.params.get(SEEN_PARAM))
+      ui_state.params.put(SEEN_PARAM, seen)
+    return self._shuffled
 
   def _painted(self) -> bool:
     car = detected_car()
     platform = str(car.carFingerprint) if car is not None else ""
-    name = ui_state.drawn_road_world if ui_state.drawn_road_world in WORLDS else road_worlds.DEFAULT_WORLD
+    name = self._world_name()
     if (name, platform) != self._made_of:
       self._made_of = name, platform
       self._world, self._car = WORLDS[name], CAR_PICTURES.get(platform, OTHER)
@@ -337,8 +376,9 @@ class DrawnRoad(ModelRenderer):
     since, self._last = now - self._last, now
     dt = min(0.1, max(0.0, since))
     if since > 0.5:  # it was not on the screen, so nothing slides over from where it was
-      self._eye_side.x = self._push.x = self._brake.x = None
+      self._eye_side.x = self._push.x = self._brake.x = self._rain.x = None
       self._others, self._edges = [OtherCar(), OtherCar()], []
+      self._side_roads.hide()
 
     if self._counter % 180 == 0:
       self._camera_offset = ui_state.params.get("CameraOffset", return_default=True) if ui_state.active_bundle else 0.0
@@ -360,10 +400,15 @@ class DrawnRoad(ModelRenderer):
     self._x0 = rect.x + rect.width / 2
     self._zoom = FOCAL / (AHEAD - EYE)
     self._heights = rect.y + HORIZON + UP * self._zoom
-    self._mix_colors(ui_state.darkness)
+    self._side_roads.update(v, dt, float(np.mean((self._edges[1] - self._edges[0])[here:ahead])) / 2)
+    self._place_side_roads()
+    rain = self._rain.update(ui_state.rain_watch.amount * self._world.air, dt)
+    self._mix_colors(Light(ui_state.darkness, ui_state.sun, ui_state.sun_climbing, round(rain / RAIN_STEP) * RAIN_STEP))
 
     self._draw_sky(rect, now)
     self._draw_ground(rect, now)
+    if self._wet > 0:
+      self._draw_wet_road()
     self._draw_paint()
     if self._dark > 0.05:
       self._draw_beams()
@@ -372,14 +417,16 @@ class DrawnRoad(ModelRenderer):
       self._draw_way(model, model_updated)
       self.blendful.update(self, 0, MAX_DRAW_DISTANCE)
       self.blendful.draw(rect)
-    for row, sides in self._rows:
+    for i, (row, sides) in enumerate(self._rows):
       for side, things, edge in zip((-1, 1), sides, self._edges, strict=True):
-        self._draw_row(row, side, things, edge)
+        self._draw_row(i, row, side, things, edge)
     self._draw_bars(sm, model, model_updated, v)
     self._draw_others(sm)
     self._draw_car(car_state, now)
-    if self._world.falling:
+    if self._world.falling and not (self._wet > 0.5):
       self._draw_falling(now)
+    if self._wet > 0:
+      self._draw_rain(now, v)
 
   def _read_model(self, model) -> None:
     self._update_raw_points(model)
@@ -391,20 +438,31 @@ class DrawnRoad(ModelRenderer):
 
   # ---- the light
 
-  def _mix_colors(self, darkness: float) -> None:
-    if self._light is not None and abs(darkness - self._light) < LIGHT_STEP and (darkness == self._light or 0 < darkness < 1):
+  def _same_light(self, light: Light) -> bool:
+    old, darkness = self._light, light.darkness
+    if old is None or (old.sun is None) != (light.sun is None) or old.climbing != light.climbing or old.rain != light.rain:
+      return False
+    if old.sun is not None and light.sun is not None and abs(old.sun - light.sun) >= SUN_STEP and min(abs(old.sun), abs(light.sun)) < 10:
+      return False
+    return abs(darkness - old.darkness) < LIGHT_STEP and (darkness == old.darkness or 0 < darkness < 1)
+
+  def _mix_colors(self, light: Light) -> None:
+    if self._same_light(light):
       return
-    self._light = darkness
-    look = self._look = road_worlds.look_of(self._world, darkness)
-    self._dark, self._night = clamp01(look.stars * 1.2), darkness
-    backdrop, things = road_worlds.light_on(self._world, darkness)
+    self._light, darkness = light, light.darkness
+    look = self._look = road_worlds.look_of(self._world, light)
+    self._dark, self._night = clamp01(road_worlds.look_of(self._world, Light(darkness)).stars * 1.2), darkness
+    self._wet = 0.0 if self._world.falling == "snow" else light.rain
+    if self._wet > 0:
+      self._pour(self._wet)
+    backdrop, things = road_worlds.light_on(self._world, light)
     self._tint = {
       "top": color(mix(look.top, look.low, 0.15)), "low": color(look.low), "backdrop": color(backdrop),
       "ground": color(look.ground), "ground near": color(mix(look.ground, NIGHT_GROUND, 0.15 + 0.4 * clamp01(1.4 - look.height / 2))),
       "shoulder": color(mix(look.road, look.ground, 0.35)), "road": color(look.road), "edge": color(look.edge, 0.8),
-      "sun glow": color(look.glow, 0.8 * look.shine), "sun": color(look.sun),
+      "sun glow": color(look.glow, 0.8 * look.shine), "sun": color(look.sun, 1 - 2 * light.rain),
       "moon glow": color(MOONLIGHT, 0.25 * smooth((look.stars - 0.6) / 0.3)), "moon": color(MOON, smooth((look.stars - 0.6) / 0.3)),
-      "car": color(mix(WHITE, CAR_IN_THE_DARK, self._dark)),
+      "car": color(road_worlds.in_light(self._world, light, mix(WHITE, CAR_IN_THE_DARK, self._dark))),
       **{name: color(self._shade(tint)) for name, tint in (("sand", SAND), ("foam", FOAM), ("sea", SEA))},
     }
     # what is further away takes on the color of the sky
@@ -412,6 +470,8 @@ class DrawnRoad(ModelRenderer):
     self._dash = mix(look.dash, WHITE, 0.3)
     self._beam = [rising(0.52, (HORIZON + 13) / gui_app.height, [color(BEAM, strength * self._dark), color(BEAM, 0)], [0.0, 1.0])
                   for strength in (0.24, 0.20, 0.16)]
+    shine = mix(mix(look.low, WHITE, 0.15), WET_AT_NIGHT, 0.45 * self._dark)
+    self._sheen = rising(WET_UNTIL, HORIZON / gui_app.height, [color(shine, 0), color(shine, 0.6 * self._wet)], [0.0, 1.0])
 
   def _shade(self, tint: RGB) -> RGB:
     dark = road_worlds.IN_THE_DARK
@@ -430,10 +490,11 @@ class DrawnRoad(ModelRenderer):
       x, y = self._x0 + 128 - swing, rect.y + 19
       self._draw_spot("glow", x, y, MOON_GLOW, tint["moon glow"])
       self._draw_spot("disc", x, y, MOON_SIZE, tint["moon"])
-    if look.height > -0.45:
+    if look.shine > 0.02:  # it stays for a while after the sun is gone
       x, y = self._x0 + world.sun - swing, horizon + 13 - 11 * look.height
-      self._draw_spot("glow", x, y, GLOW, tint["sun glow"])
-      self._draw_spot("disc", x, y, SUN, tint["sun"])
+      self._draw_spot("glow", x, min(y, horizon + 6.0), GLOW, tint["sun glow"], horizon + 1)
+      if look.height > -0.45:
+        self._draw_spot("disc", x, y, SUN, tint["sun"])
     if world.earth:
       draw_texture(self._textures["earth"], self._x0 + 96 - swing % ROUND, rect.y + 4, 30, 30, tint["backdrop"])
     if world.lights:
@@ -442,9 +503,12 @@ class DrawnRoad(ModelRenderer):
         self._draw_around(rect, f"lights {i}", swing * 0.8 + now * drift, rect.y + 2 - 6 * i, LIGHTS_HIGH, color(WHITE, strength))
     self._draw_around(rect, "backdrop", swing, horizon - HIGH + 1, HIGH, tint["backdrop"])
 
-  def _draw_spot(self, name: str, x: float, y: float, radius: float, tint: rl.Color) -> None:
+  def _draw_spot(self, name: str, x: float, y: float, radius: float, tint: rl.Color, until: float = math.inf) -> None:
+    """Nothing of it below until, where something else is drawn over it anyway."""
     if tint.a and -radius < x - self._rect.x < self._rect.width + radius:
-      draw_texture(self._textures[name], x - radius, y - radius, 2 * radius, 2 * radius, tint)
+      texture, share = self._textures[name], min(1.0, (until - y + radius) / (2 * radius))
+      rl.draw_texture_pro(texture, rl.Rectangle(0, 0, texture.width, share * texture.height),
+                          rl.Rectangle(x - radius, y - radius, 2 * radius, share * 2 * radius), rl.Vector2(0, 0), 0.0, tint)
 
   def _draw_around(self, rect: rl.Rectangle, name: str, turn: float, y: float, tall: float, tint: rl.Color) -> None:
     """The part of a picture all the way around that is in view, in one or two pieces."""
@@ -462,8 +526,56 @@ class DrawnRoad(ModelRenderer):
     left, right = self._edges
     if self._world.sea:
       self._draw_sea(rect, right, now)
+    shapes, look = self._side_roads.shapes, self._look
+    if self._side_shown:
+      ground, seen = look.ground, self._side_roads.seen
+      dim = max(0.0, 1 - sum(abs(a - b) for a, b in zip(look.road, ground, strict=True)) / 60)  # as dark as the ground: it needs an edge
+      shoulder, road = (color(mix(ground, there, seen)) for there in (mix(mix(look.road, ground, 0.35), look.edge, 0.22 * dim), look.road))
+      for i in self._side_shown:
+        draw_polygon(rect, self._side_points[shapes.shoulders[i]], shoulder)
+    zoom, heights = self._zoom, self._heights
+    if self._side_roads.end is not None:
+      if self._side_roads.seen < 1:  # what is about to go, or on its way back
+        draw_polygon(rect, self._ribbon(left, right), color(mix(look.road, look.ground, self._side_roads.seen)))
+      self._stop_at_end()
     draw_polygon(rect, self._ribbon(left - 0.5, right + 0.5), tint["shoulder"])
+    for i in self._side_shown:
+      draw_polygon(rect, self._side_points[shapes.surfaces[i]], road)
     draw_polygon(rect, self._ribbon(left, right), tint["road"])
+    self._zoom, self._heights = zoom, heights
+
+  def _place_side_roads(self) -> None:
+    """The roads that meet yours, hung onto the road the camera sees."""
+    roads, shapes = self._side_roads, self._side_roads.shapes
+    self._side_shown = []
+    if not roads.there:
+      return
+    self._side_x = x = np.maximum(shapes.along - roads.moved, AHEAD[0])
+    self._side_points = np.stack(self._put(x, np.interp(x, AHEAD, (self._edges[0] + self._edges[1]) / 2) + shapes.side), 1).astype(np.float32)
+    self._side_shown = [i for i, part in enumerate(shapes.surfaces) if x[part].max() > AHEAD[0] and x[part].min() < FAR + 50]
+
+  def _stop_at_end(self) -> None:
+    """From here on, what is drawn along your road stops at the one across."""
+    end = self._side_roads.end
+    if end is not None:
+      self._zoom = FOCAL / (np.minimum(AHEAD, max(end, AHEAD[0] + 0.1)) - EYE)
+      self._heights = self._rect.y + HORIZON + UP * self._zoom
+
+  @property
+  def _limit(self) -> float:
+    """m ahead, up to where your road has lines."""
+    end = self._side_roads.end
+    return end if end is not None and self._side_roads.seen > 0.5 else math.inf
+
+  def _draw_wet_road(self) -> None:
+    """The sky in the road, more of it the further away."""
+    for i in self._side_shown:
+      draw_polygon(self._rect, self._side_points[self._side_roads.shapes.surfaces[i]], gradient=self._sheen)
+    left, right = self._edges
+    zoom, heights = self._zoom, self._heights
+    self._stop_at_end()
+    draw_polygon(self._rect, self._ribbon(left, right, WET_FROM), gradient=self._sheen)
+    self._zoom, self._heights = zoom, heights
 
   def _beyond(self, rect: rl.Rectangle, line: np.ndarray) -> np.ndarray:
     """Everything to the right of a line."""
@@ -487,8 +599,11 @@ class DrawnRoad(ModelRenderer):
   # ---- the road
 
   def _draw_paint(self) -> None:
-    for edge, side in zip(self._edges, (1, -1), strict=True):
-      draw_polygon(self._rect, self._ribbon(edge + side * EDGE_IN - EDGE_HALF, edge + side * EDGE_IN + EDGE_HALF), self._tint["edge"])
+    if self._side_shown:
+      self._draw_open_edges()
+    else:
+      for edge, side in zip(self._edges, (1, -1), strict=True):
+        draw_polygon(self._rect, self._ribbon(edge + side * EDGE_IN - EDGE_HALF, edge + side * EDGE_IN + EDGE_HALF), self._tint["edge"])
     x = np.arange(DASHES) * EVERY - self._travel % EVERY - EVERY / 2
     x = np.stack([np.maximum(x, AHEAD[0]), np.maximum(x + DASH, AHEAD[0] + 0.01)], 1)  # where each one starts and ends
     there = [i for i, prob in enumerate(self._lane_line_probs) if prob >= 0.15]
@@ -500,8 +615,38 @@ class DrawnRoad(ModelRenderer):
     corners = np.empty((*y.shape, 2, 2), np.float32)  # and side, x or y
     corners[..., 0, 0], corners[..., 1, 0], corners[..., 1] = middle - half, middle + half, height[..., None]
     fade = np.clip((150 - x[:, 0]) / 90, 0, 1)
+    if self._side_shown:  # not across a junction
+      for start, stop in (*self._open(self._side_roads.shapes.crossings), (self._limit - 1, math.inf)):
+        fade = np.where((x[:, 1] > start) & (x[:, 0] < stop), 0, fade)
     colors = [np.repeat(pack(self._line_tint(i), min(1.0, float(self._lane_line_probs[i]) * 1.15) * fade), 6) for i in there]
     triangles(corners[:, :, [0, 0, 1, 1, 0, 1], [0, 1, 1, 1, 0, 0]].reshape(-1, 2), np.concatenate(colors))
+
+  def _open(self, stretches: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """As far as you got: from where to where, in meters ahead."""
+    moved = self._side_roads.moved
+    return [(start - moved, stop - moved) for start, stop in stretches]
+
+  def _draw_open_edges(self) -> None:
+    """The edge lines of your road, open where another road meets it, and the lines on those."""
+    roads, limit = self._side_roads, self._limit
+    points, colors = [], []
+    for edge, side, gaps in zip(self._edges, (1, -1), roads.shapes.gaps, strict=True):
+      gaps = [*self._open(gaps), (limit, math.inf)]
+      ends = np.array([end for gap in gaps for end in gap])
+      x = np.unique(np.concatenate([EDGE_AT, ends[(ends > AHEAD[0]) & (ends < AHEAD[-1])]]))
+      middle, y = (x[:-1] + x[1:]) / 2, np.interp(x, AHEAD, edge) + side * EDGE_IN
+      closed = np.all([(middle < start) | (middle > stop) for start, stop in gaps], 0)
+      (left, height), (right, _) = self._put(x, y - EDGE_HALF), self._put(x, y + EDGE_HALF)
+      corners = np.stack([np.stack([left, height], 1), np.stack([right, height], 1)], 1)  # point, side, x or y
+      pieces = np.concatenate([corners[:-1], corners[1:]], 1)[closed]
+      points.append(pieces[:, [0, 1, 3, 0, 3, 2]].reshape(-1, 2).astype(np.float32))
+      colors.append(np.repeat(pack(self._look.edge, np.full(len(pieces), 0.8)), 6))
+    paint = roads.shapes.paint
+    x = self._side_x[paint]
+    fade = np.clip((130 - x) / 70, 0, 1) * (x > AHEAD[0]) * 0.9 * roads.seen
+    points.append(self._side_points[paint])
+    colors.append(np.where(roads.shapes.yellow, pack(mix(self._shade(MIDDLE_LINE), self._look.road, 0.1), fade), pack(self._look.edge, fade)))
+    triangles(np.concatenate(points), np.concatenate(colors))
 
   def _line_tint(self, line: int) -> RGB:
     """The line on the side it steers to turns orange when it is close to all it can do, as on the camera picture."""
@@ -522,7 +667,7 @@ class DrawnRoad(ModelRenderer):
     lead = self._others[0]
     first = int(AHEAD.searchsorted(0.5))
     reach = min(110.0, lead.ahead.x + 1.0) if lead.there > 0.5 and lead.ahead.x is not None else 110.0
-    last = max(first + 2, int(AHEAD.searchsorted(reach)) + 1)
+    last = max(first + 2, int(AHEAD.searchsorted(min(reach, self._limit))) + 1)
     band = self._ribbon(self._way - PATH_HALF, self._way + PATH_HALF, first, last)
     draw_polygon(self._rect, band, gradient=self._way_colors(band, model, model_updated, first, last))
     who = self._status.color(LANE_LINE_COLORS)  # the two lines of your lane have this color on the camera picture
@@ -551,16 +696,24 @@ class DrawnRoad(ModelRenderer):
 
   # ---- beside the road
 
-  def _draw_row(self, row: Row, side: int, things: Side, edge: np.ndarray) -> None:
-    rect = self._rect
+  def _draw_row(self, number: int, row: Row, side: int, things: Side, edge: np.ndarray) -> None:
+    """Nothing stands on a road that meets yours, and where yours ends, the row closes behind it."""
+    rect, roads = self._rect, self._side_roads
     n = math.ceil((self._travel + EYE + 6.5) / row.every) + np.arange(int(FAR / row.every))
     x, i = n * row.every - self._travel, n % CYCLE
     zoom = FOCAL / (x - EYE)
-    px = self._x0 + (np.interp(x, AHEAD, edge) + side * things.away[i] - self._middle) * zoom
+    y = np.interp(x, AHEAD, edge) + side * things.away[i]
+    if self._limit < FAR:
+      middle = np.interp(x, AHEAD, (self._edges[0] + self._edges[1]) / 2)
+      y = np.where(x > self._limit + CLOSED, middle + side * (0.5 * things.wide[i] if row.solid else 0.55 * things.away[i]), y)
+    px = self._x0 + (y - self._middle) * zoom
     foot = rect.y + HORIZON + (UP + 0.05) * zoom
     wide, tall = things.wide[i] * zoom, things.tall[i] * zoom
     left, right = px - wide / 2, px + wide / 2
-    seen = np.flatnonzero((right > rect.x) & (left < rect.x + rect.width))
+    in_view = (right > rect.x) & (left < rect.x + rect.width)
+    if roads.there:
+      in_view &= ~roads.blocked(number, side, n, x, things.away[i], things.wide[i], ROOM)
+    seen = np.flatnonzero(in_view)
     if row.solid:
       parts = [(int(seen[k]), x0, x1) for k, x0, x1 in uncovered(side, left[seen], right[seen], (foot - tall)[seen])]
     else:
@@ -623,6 +776,28 @@ class DrawnRoad(ModelRenderer):
     draw_texture(self._textures[name], *place, rl.Color(tint.r, tint.g, tint.b, int(255 * alpha)))
     draw_texture(self._textures[f"{name} lights"], *place, color((255 * lamps, 255 * lamps, 255 * lamps), alpha))
 
+  def _draw_mirrored(self, name: str, lamp: tuple[float, float], x: float, y: float, meter: float, alpha: float, lit: float, tint: RGB) -> None:
+    """What the wet road shows of a car: its lower part upside down, and its lights as long streaks."""
+    texture, car = self._textures[name], self._tint["car"]
+    per_meter = texture.height / TALL
+    from_top, tall = (TALL - BELOW - MIRRORED) * per_meter, MIRRORED * per_meter
+    shown = rl.Color(car.r, car.g, car.b, int(255 * 0.30 * self._wet * alpha))
+    rl.draw_texture_pro(texture, rl.Rectangle(0, from_top, texture.width, -tall),
+                        rl.Rectangle(x - WIDE * meter / 2, y, WIDE * meter, 0.8 * MIRRORED * meter), rl.Vector2(0, 0), 0.0, shown)
+    if lit > 0.03:
+      wide, long = 0.62 * meter, 1.35 * meter
+      for side in (-1, 1):
+        draw_texture(self._textures["glow"], x + side * lamp[0] * meter - wide / 2, y - 0.15 * meter, wide, long, color(tint, 0.9 * lit * self._wet * alpha))
+
+  def _draw_spray(self, x: float, y: float, meter: float, v: float, now: float, alpha: float) -> None:
+    """Water that the tires throw up."""
+    strength = 0.34 * self._wet * clamp01((v - 5) / 20) * alpha
+    if strength > 0.02 and meter > 5:
+      tint = color(mix(SPRAY, WET_AT_NIGHT, 0.6 * self._dark), strength)
+      for side in (-1, 1):
+        drift = 0.06 * math.sin(now * 17 + 2 * side)
+        self._draw_spot("glow", x + side * (0.82 + drift) * meter, y - 0.10 * meter, (0.62 + drift) * meter, tint)
+
   def _draw_glow(self, lamp: tuple[float, float], x: float, y: float, meter: float, tint: rl.Color, size: float, sides=(-1, 1)) -> None:
     for side in sides:
       self._draw_spot("glow", x + side * lamp[0] * meter, y - lamp[1] * meter, size * meter, tint)
@@ -636,30 +811,44 @@ class DrawnRoad(ModelRenderer):
       px, py = (float(p) for p in self._put(x, car.side.x))
       meter, alpha = FOCAL / (x - EYE) * OTHERS, smooth(car.there)
       slowing = lead is not None and lead.aLeadK < -1.0
+      if self._wet > 0:
+        lit = 0.6 if slowing else 0.35 * max(self._dark, self._wet)
+        self._draw_mirrored(f"other {OTHER_SCALES[-1] if meter > 14 else OTHER_SCALES[1]}", OTHER.lamp, px, py, meter, alpha, lit, BRAKE if slowing else RED)
       ellipse(px, py, 1.1 * meter, 0.11 * meter, color((0, 0, 0), 0.42 * alpha), steps=14)
       size = next((size for size in OTHER_SCALES if size >= 0.95 * meter), OTHER_SCALES[-1])
       self._draw_sprite(f"other {size}", px, py, meter, alpha, 1.0 if slowing or self._dark > 0.3 else 0.62)
+      if self._wet > 0:
+        self._draw_spray(px, py, meter, self._others_speed(lead, sm), self._last, alpha)
       if slowing or self._dark > 0.05:
         strength = max(0.55 * slowing, 0.26 * self._dark) * alpha
         self._draw_glow(OTHER.lamp, px, py, meter, color(BRAKE if slowing else RED, strength), 0.8 if slowing else 0.55)
+
+  @staticmethod
+  def _others_speed(lead, sm) -> float:
+    return float(sm["carState"].vEgo + (lead.vRel if lead is not None else 0.0))
 
   def _draw_car(self, car_state, now: float) -> None:
     push, braking, dark, lamp = self._push.x or 0.0, self._brake.x or 0.0, self._dark, self._car.lamp
     x = REAR + 0.32 * push  # it pulls ahead a little when you speed up, and comes back when you brake
     px, py = (float(p) for p in self._put(x, 0.0))
     meter = FOCAL / (x - EYE)
+    name, lit = f"car {round(FOCAL / BACK)}", max(braking, dark, 0.6 * self._wet)
+    if self._wet > 0:
+      self._draw_mirrored(name, lamp, px, py, meter, 1.0, 0.45 * lit + 0.35 * braking, mix(RED, BRAKE, braking))
     for grow, alpha in ((1.0, 0.30), (0.86, 0.34)):
       ellipse(px, py, 1.14 * meter * grow, 0.13 * meter * grow, color((0, 0, 0), alpha))
     py += min(0.0, push) * 0.028 * meter  # the rear comes up under braking
-    self._draw_sprite(f"car {round(FOCAL / BACK)}", px, py, meter, 1.0, 0.72 + 0.28 * max(braking, dark))
+    self._draw_sprite(name, px, py, meter, 1.0, 0.72 + 0.28 * lit)
+    if self._wet > 0:
+      self._draw_spray(px, py, meter, car_state.vEgo, now, 1.0)
     if max(braking, dark) > 0.03:
       self._draw_glow(lamp, px, py, meter, color(mix(RED, BRAKE, braking), 0.28 * dark + 0.42 * braking), 0.55 + 0.12 * braking)
-    if braking > 0.05:  # the third light, above the rear window
-      high = 1.60 if lamp[1] > 1 else 1.35
-      rl.draw_rectangle_rec(rl.Rectangle(px - 0.24 * meter, py - high * meter, 0.48 * meter, 0.06 * meter), color(BRAKE, braking))
+    if braking > 0.05:
+      half, high = self._car.third
+      rl.draw_rectangle_rec(rl.Rectangle(px - half * meter, py - (high + 0.03) * meter, 2 * half * meter, 0.06 * meter), color(BRAKE, braking))
     if now % 0.72 < 0.38:
       sides = [side for side, on in ((-1, car_state.leftBlinker), (1, car_state.rightBlinker)) if on]
-      signal = lamp[0] + 0.03, lamp[1] - 0.10
+      signal = self._car.signal
       self._draw_glow(signal, px, py, meter, color(AMBER, 0.95), 0.62, sides)
       for side in sides:
         self._draw_spot("disc", px + side * signal[0] * meter, py - signal[1] * meter, 0.10 * meter, color(AMBER_LAMP))
@@ -667,7 +856,8 @@ class DrawnRoad(ModelRenderer):
   def _draw_falling(self, now: float) -> None:
     """Snow or leaves. They come towards you as you drive into them."""
     snow = self._world.falling == "snow"
-    around, start, speed, size = self._bits[:FLAKES if snow else LEAVES].T
+    count = round(FLAKES * (1 + self._light.rain)) if snow and self._light is not None else LEAVES  # wipers mean heavier snow here
+    around, start, speed, size = self._bits[:count].T
     near = (start + (self._travel * 0.011 + now * 0.10) * (0.6 + 0.8 * speed)) % 1.0
     out = 0.16 + near ** 1.7 * 1.2
     x = self._x0 + np.cos(around * 2 * np.pi) * out * 330 + 5 * np.sin(now * 1.7 + size * 9)
@@ -676,3 +866,31 @@ class DrawnRoad(ModelRenderer):
     alpha = np.clip(near * 3 - 0.2, 0, 0.9) * (1 - 0.45 * self._night)
     turn = np.ones_like(grow) if snow else 2.2 * (np.abs(np.sin(now * 4 + size * 20)) * 0.8 + 0.2)
     flecks(x, y, grow * turn, grow if snow else grow * 1.4, SNOW if snow else self._shade(LEAF), alpha)
+
+  def _pour(self, wet: float) -> None:
+    """Everything about the drops that stays the same while it rains this hard."""
+    across, start, speed, size = self._bits[:round(DROPS * (0.35 + 0.65 * wet))].T
+    out = across * 1.1 - 0.55  # from the middle, as a share of the screen
+    wide = np.stack([0.55 + 0.45 * size, np.zeros_like(size)], 1)
+    self._drops = (out, start, 1.7 + 0.9 * speed, (9 + 13 * size) * (0.7 + 0.5 * wet), wide,
+                   np.repeat(pack(RAIN, (0.24 + 0.36 * size) * (0.75 + 0.25 * wet)), 3))
+
+  def _draw_rain(self, now: float, v: float) -> None:
+    """Drops that fall towards you and rings where they land."""
+    rect, wet = self._rect, self._wet
+    out, start, speed, long, wide, drops = self._drops
+    y = rect.y - 24 + (start + now * speed) % 1.0 * (rect.height + 30)
+    x = self._x0 + out * rect.width + (y - rect.y - HORIZON) * out * 0.35
+    lean = out * (0.25 + 0.75 * min(1.0, v / 25))  # the faster you go, the more they come at you
+    top, bottom = np.stack([x, y], 1), np.stack([x + long * lean, y + long], 1)
+    corners = np.stack([top, bottom - wide, bottom + wide], 1)  # thin at the top, one triangle each
+
+    n = round(SPLASHES * wet)
+    turn = now * 4.0 + self._bits[:n, 1]
+    place = (np.arange(n) * 7 + turn.astype(int) * 13) % len(self._bits)  # somewhere else every time
+    down, ring = self._bits[place, 0] ** 1.4, turn % 1.0
+    at = np.stack([self._x0 + (self._bits[place, 2] - 0.5) * (120 + 620 * down), rect.y + HORIZON + 10 + 180 * down], 1)
+    half = np.stack([(0.8 + 3.2 * down) * (0.4 + ring), 0.35 + 0.45 * down], 1)
+    rings = (at[:, None] + QUAD * half[:, None]).reshape(-1, 2)
+    points = np.concatenate([corners.reshape(-1, 2), rings]).astype(np.float32)
+    triangles(points, np.concatenate([drops, np.repeat(pack(RAIN, 0.42 * (1 - ring)), 6)]))
