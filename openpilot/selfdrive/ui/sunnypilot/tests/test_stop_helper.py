@@ -8,7 +8,7 @@ import numpy as np
 
 from openpilot.cereal import log
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.selfdrive.ui.stop_chimes import StopChimes
+from openpilot.sunnypilot.selfdrive.ui.stop_chimes import LEVEL, StopChimes
 from openpilot.sunnypilot.selfdrive.ui.stop_helper import NOTICE_SECONDS, Notice, StopHelper
 
 AudibleAlert = log.SelfdriveState.AudibleAlert
@@ -82,18 +82,38 @@ class TestStopChimes(OpenpilotTestCase):
       if alert != AudibleAlert.prompt:
         assert self.chimes.pick(alert, self.stock) is self.stock
 
-  def test_as_long_and_as_loud_as_what_it_replaces(self):
-    for level in (1.0, 0.5):  # stock, and gentle
-      for car_ahead in (False, True):
-        self.chimes.update("", AudibleAlert.none, False)
-        self.chimes.update(CHIME, AudibleAlert.prompt, car_ahead)
-        replaced = self.chimes.pick(AudibleAlert.prompt, level * self.stock)
+  def play(self, car_ahead: bool, stock: np.ndarray) -> np.ndarray:
+    self.chimes.update("", AudibleAlert.none, False)
+    self.chimes.update(CHIME, AudibleAlert.prompt, car_ahead)
+    return self.chimes.pick(AudibleAlert.prompt, stock)
+
+  def test_as_long_as_what_it_replaces_and_never_too_loud_to_play(self):
+    for level in (2.0, 1.5, 1.0, 0.5):  # of a tone that peaks at half
+      for car_ahead, notice in ((False, Notice.GREEN_LIGHT), (True, Notice.CAR_MOVED)):
+        replaced = self.play(car_ahead, level * self.stock)
         assert len(replaced) == len(self.stock)
-        np.testing.assert_allclose(np.abs(replaced).max(), level * 0.5, rtol=0.02)
+        np.testing.assert_allclose(np.abs(replaced).max(), min(1.0, level * 0.5 * LEVEL[notice]), rtol=0.02)
+
+  def test_the_green_light_is_louder(self):
+    def loudest(samples: np.ndarray) -> float:
+      """The loudest eighth of a second in dB, weighted the way ears hear it (A weighting)."""
+      f = np.fft.rfftfreq(len(samples), 1 / 48000)
+      weight = 12194 ** 2 * f ** 4 / ((f ** 2 + 20.6 ** 2) * (f ** 2 + 12194 ** 2) * np.sqrt((f ** 2 + 107.7 ** 2) * (f ** 2 + 737.9 ** 2)))
+      total = np.concatenate([[0], np.cumsum(np.fft.irfft(np.fft.rfft(samples) * weight, len(samples)) ** 2)])
+      return 10 * float(np.log10((total[6000:] - total[:-6000]).max()))
+
+    for level in (1.54, 0.77):  # stock, and gentle
+      assert loudest(self.play(False, level * self.stock)) > loudest(self.play(True, level * self.stock)) + 1.5
+
+  def test_nothing_like_a_warning(self):
+    for notice, samples in self.chimes.sounds.items():
+      power = np.abs(np.fft.rfft(samples, 48000)) ** 2  # one step is 1 Hz
+      for warning in (877, 1046, 1318):
+        assert power[warning - 20:warning + 20].sum() < 0.05 * power.sum(), (notice, warning)
 
   def test_two_different_ones(self):
-    green, car = self.chimes.sounds[Notice.GREEN_LIGHT], self.chimes.sounds[Notice.CAR_MOVED]
-    assert np.abs(green - car).max() > 0.2
+    green, car = (int(np.abs(np.fft.rfft(self.chimes.sounds[n], 48000)).argmax()) for n in (Notice.GREEN_LIGHT, Notice.CAR_MOVED))
+    assert green > 1.5 * car
 
   def test_plays_to_the_end_and_then_makes_way(self):
     self.chimes.update(CHIME, AudibleAlert.prompt, False)
