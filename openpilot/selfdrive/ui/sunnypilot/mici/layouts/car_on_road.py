@@ -22,6 +22,7 @@ ROAD_CENTER, ROAD_HALF_WIDTH = 0.735, 0.36  # leaves room for the car
 # how close it is, as a share of the way from the horizon to the bottom of the screen. It starts out beside you, just out of view
 PARKED, FAR_BACK = 0.80, 9.6
 ARRIVE_SECONDS = 2.4
+BRAKES_HELD, BRAKES_FADE = 0.5, 0.6  # seconds after that
 LANE_METERS = 3.7
 SIZE = 1.42  # a little larger than life
 
@@ -33,7 +34,7 @@ BEAMS = 12
 
 class CarOnRoad:
   def __init__(self):
-    self._name = ""
+    self.name = ""
     self._picture: CarPicture | None = None
     self._painting = False
     self._pixels: tuple[Painted, Painted] | None = None  # painted, not on the graphics side yet
@@ -46,9 +47,9 @@ class CarOnRoad:
 
   def set_car(self, name: str) -> None:
     """The platform openpilot detected, or nothing for an empty road."""
-    if name == self._name:
+    if name == self.name:
       return
-    self._name, self._picture, self._pixels, self._arrived_at = name, CAR_PICTURES.get(name), None, None
+    self.name, self._picture, self._pixels, self._arrived_at = name, CAR_PICTURES.get(name), None, None
     for pair in self._textures:
       for texture in pair:
         rl.unload_texture(texture)
@@ -60,12 +61,20 @@ class CarOnRoad:
     except Exception:
       cloudlog.exception("home screen: could not paint the car")
       return
-    if name == self._name and not self._textures:  # not another car by now
+    if name == self.name and not self._textures:  # not another car by now
       self._pixels = pixels
 
   def arrive(self) -> None:
     """Has it pull up again."""
     self._arrived_at = None
+
+  def settled(self, now: float) -> bool:
+    """Whether it looks the same from here on: parked and off the brakes, or no car at all."""
+    if self._picture is None:
+      return True
+    if not self._textures or self._arrived_at is None:
+      return False
+    return now - self._arrived_at > ARRIVE_SECONDS + BRAKES_HELD + BRAKES_FADE
 
   @staticmethod
   def _meter(near: float) -> float:
@@ -86,7 +95,7 @@ class CarOnRoad:
     if not self._painting:  # takes a moment, so it is done on the side and the car comes when it is ready
       self._painting = True
       scale = round(self._meter(PARKED) * rl.cpu.screen().shape[1] / gui_app.width)
-      threading.Thread(target=self._paint, args=(self._name, self._picture, scale), daemon=True).start()
+      threading.Thread(target=self._paint, args=(self.name, self._picture, scale), daemon=True).start()
     if self._pixels is not None:
       self._textures, self._pixels = [(self._load(size.body), self._load(size.lights)) for size in self._pixels], None
     if not self._textures:
@@ -103,7 +112,7 @@ class CarOnRoad:
     if x - meter > scene.w:
       return
     dark = clamp01(look.stars * 1.2)
-    braking = smooth((go - 0.45) / 0.2) * (1 - smooth((since - ARRIVE_SECONDS - 0.5) / 0.6))
+    braking = smooth((go - 0.45) / 0.2) * (1 - smooth((since - ARRIVE_SECONDS - BRAKES_HELD) / BRAKES_FADE))
 
     if dark > 0.05:
       self._draw_headlights(scene, x, y, meter, dark)

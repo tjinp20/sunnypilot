@@ -195,6 +195,26 @@ class TestEdgeLight(OpenpilotTestCase):
           middles.append(left + pixels[..., 3].sum(axis=0).argmax())
         assert middles == sorted(middles) and middles[0] <= MARGIN + 2 and middles[-1] >= edge.w - MARGIN - 2
 
+  def test_the_running_light_is_what_it_looks_like_written_out(self):
+    """Only the top half and the rim are worked out. This is the whole light, pixel by pixel."""
+    for width, height in ((512, 72), (100, 55)):
+      with mock.patch.object(strip_light.rl, "load_texture_from_image"):
+        edge = EdgeLight(width, height)
+      yy, xx = np.mgrid[:edge.h, :edge.w].astype(np.float32) + 0.5 - MARGIN
+      distance = np.hypot(xx - np.clip(xx, height / 2, width - height / 2), yy - height / 2) - height / 2
+      rim = np.exp(-(distance / 1.7) ** 2)
+      halo = np.where(distance > 0, np.exp(-np.maximum(distance, 0) / 4.5) * 0.55, np.exp(np.minimum(distance, 0) / 7) * 0.40)
+      np.testing.assert_array_equal(edge._edge, (255 * np.clip(rim + halo * 0.6, 0, 1)).astype(np.uint8))
+      for tint in (BLUE, WHITE, (12.7, 200.3, 90.9)):
+        for sweep in (0.0, 0.31, 0.5, 1.0):
+          left, pixels = edge.band_pixels(tint, sweep)
+          part = slice(left, left + pixels.shape[1])
+          band = np.exp(-((xx[:, part] - (-60 + (width + 120) * sweep)) / strip_light.BAND) ** 2)
+          white = (rim[:, part] * band * 0.55)[..., None]
+          rgb = np.array(tint, np.float32) * (1 - white) + 255 * white
+          alpha = 255 * np.clip((rim + halo)[:, part] * band, 0, 1)
+          np.testing.assert_allclose(pixels, np.dstack([rgb, alpha]).astype(np.uint8), atol=1)
+
   def test_status_that_counts_as_steering(self):
     expected = {UIStatus.ENGAGED: True, UIStatus.LAT_ONLY: True, UIStatus.OVERRIDE: True, UIStatus.LONG_ONLY: False, UIStatus.DISENGAGED: False}
     assert set(expected) == set(UIStatus)

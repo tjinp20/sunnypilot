@@ -143,31 +143,41 @@ class SignalLight:
 
 
 class EdgeLight:
-  """The pixels of the light, for a strip of one size."""
+  """The pixels of the light, for a strip of one size.
+
+  It is drawn on every frame, so it does no more than it has to: the edge is one channel, colored while it is drawn, and
+  the running light is worked out for the top half only, which the bottom half mirrors."""
 
   def __init__(self, width: int, height: int):
     self.width, self.height = width, height
     self.w, self.h = width + 2 * MARGIN, height + 2 * MARGIN
-    yy, xx = np.mgrid[:self.h, :self.w].astype(np.float32) + 0.5 - MARGIN
+    self._half = (self.h + 1) // 2
+    yy, xx = np.mgrid[:self._half, :self.w].astype(np.float32) + 0.5 - MARGIN
     radius = height / 2
     distance = np.hypot(xx - np.clip(xx, radius, width - radius), yy - radius) - radius  # to the edge of the strip, negative inside
     self._x = xx[0]
-    self._rim = np.exp(-(distance / 1.7) ** 2)
-    self._halo = np.where(distance > 0, np.exp(-np.maximum(distance, 0) / 4.5) * 0.55, np.exp(np.minimum(distance, 0) / 7) * 0.40)
+    rim = np.exp(-(distance / 1.7) ** 2)
+    halo = np.where(distance > 0, np.exp(-np.maximum(distance, 0) / 4.5) * 0.55, np.exp(np.minimum(distance, 0) / 7) * 0.40)
+    self._light = rim + halo
 
-    self._edge = self._texture(self.w)
-    alpha = np.clip(self._rim + self._halo * 0.6, 0, 1)
-    rl.update_texture(self._edge, np.ascontiguousarray(np.dstack([np.full((self.h, self.w, 3), 255.0), 255 * alpha]).astype(np.uint8)))
+    # the running light is whiter on the rim. These are the pixels where that makes a difference, from left to right
+    columns, rows = np.nonzero(rim.T > 1e-8)
+    self._rim_at, self._rim = (rows, columns), rim[rows, columns]
+    self._rim_from = np.searchsorted(columns, np.arange(self.w + 1))  # where each column starts among them
+
+    self._edge = np.ascontiguousarray(self._mirrored((255 * np.clip(rim + halo * 0.6, 0, 1)).astype(np.uint8)))
     self._band_w = min(2 * BAND_REACH, self.w)
-    self._band = self._texture(self._band_w)
+    self._band = rl.load_texture_from_image(rl.Image(None, self._band_w, self.h, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
 
-  def _texture(self, width: int) -> rl.Texture:
-    return rl.load_texture_from_image(rl.Image(None, width, self.h, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
+  def _mirrored(self, top: np.ndarray) -> np.ndarray:
+    return np.concatenate([top, top[:self.h - self._half][::-1]])
 
   def draw(self, x: float, y: float, tint: RGB, strength: float, sweep: float | None) -> None:
     """x and y are the top left corner of the strip."""
     if strength > 0.01:
-      rl.draw_texture_ex(self._edge, rl.Vector2(x - MARGIN, y - MARGIN), 0.0, 1.0, color(tint, strength))
+      rl.cpu.target_raylib()
+      rl.cpu.blit(self._edge, self.w, self.h, self.w, True, rl.Rectangle(0, 0, self.w, self.h),
+                  rl.Rectangle(x - MARGIN, y - MARGIN, self.w, self.h), rl.Vector2(0, 0), 0.0, color(tint, strength), False)
     if sweep is not None:
       left, pixels = self.band_pixels(tint, sweep)
       rl.update_texture(self._band, pixels)
@@ -175,15 +185,24 @@ class EdgeLight:
 
   def band_pixels(self, tint: RGB, sweep: float) -> tuple[int, np.ndarray]:
     """The running light, and how far from the left it goes. Only the part that is lit is worked out."""
+    left, top = self._top_half(tint, sweep)
+    return left, self._mirrored(top)
+
+  def _top_half(self, tint: RGB, sweep: float) -> tuple[int, np.ndarray]:
     at = -60 + (self.width + 120) * sweep
     left = int(np.clip(round(at + MARGIN - self._band_w / 2), 0, self.w - self._band_w))
     part = slice(left, left + self._band_w)
     band = np.exp(-((self._x[part] - at) / BAND) ** 2)
-    rim = self._rim[:, part]
-    white = (rim * band * 0.55)[..., None]
-    rgb = np.array(tint, dtype=np.float32) * (1 - white) + 255 * white
-    alpha = 255 * np.clip((rim + self._halo[:, part]) * band, 0, 1)
-    return left, np.ascontiguousarray(np.dstack([rgb, alpha]).astype(np.uint8))
+
+    top = np.empty((self._half, self._band_w, 4), dtype=np.uint8)
+    top[:] = (*(int(c) for c in tint), 0)
+    top[..., 3] = 255 * np.minimum(self._light[:, part] * band, 1)
+
+    rim = slice(self._rim_from[left], self._rim_from[left + self._band_w])
+    rows, columns = self._rim_at[0][rim], self._rim_at[1][rim] - left
+    white = (self._rim[rim] * band[columns] * 0.55)[:, None]
+    top[rows, columns, :3] = np.array(tint, dtype=np.float32) * (1 - white) + 255 * white
+    return left, top
 
   def draw_flow(self, x: float, y: float, tint: RGB, side: int, progress: float, strength: float = 1.0) -> None:
     """The light on its way from the middle to one side."""
@@ -193,11 +212,11 @@ class EdgeLight:
       rl.draw_texture_ex(self._band, rl.Vector2(x - MARGIN + left, y - MARGIN), 0.0, 1.0, rl.WHITE)
 
   def flow_pixels(self, tint: RGB, side: int, progress: float, strength: float = 1.0) -> tuple[int, np.ndarray]:
-    left, pixels = self.band_pixels(tint, 0.5 + side * (0.62 * smooth(progress) - 0.04))
+    left, top = self._top_half(tint, 0.5 + side * (0.62 * smooth(progress) - 0.04))
     this_side = np.clip(1 + side * (self._x[left:left + self._band_w] - self.width / 2) / 70, 0, 1)  # nothing on the other one
     comes_and_goes = smooth(progress / 0.25) * (1 - smooth((progress - 0.8) / 0.2))
-    pixels[..., 3] = (pixels[..., 3] * this_side * comes_and_goes * strength).astype(np.uint8)
-    return left, pixels
+    top[..., 3] = top[..., 3] * this_side * comes_and_goes * strength
+    return left, self._mirrored(top)
 
   def draw_pulse(self, x: float, y: float, tint: RGB, strength: float) -> None:
     """A wider halo around the strip, which also shows from the corner of your eye."""

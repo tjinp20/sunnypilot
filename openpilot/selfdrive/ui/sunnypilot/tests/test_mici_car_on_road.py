@@ -107,6 +107,16 @@ class TestCarOnRoad(OpenpilotTestCase):
     later = self.draw(500)[0]
     assert (later.x, later.y, later.width) == (parked.x, parked.y, parked.width)
 
+  def test_settled_once_nothing_moves(self):
+    assert self.car.settled(5)  # an empty road
+    self.car.set_car("HONDA_CRV_6G")
+    assert not self.car.settled(10)  # not painted yet
+    self.draw(10)
+    assert not self.car.settled(10 + ARRIVE_SECONDS + 1.0)  # still on the brakes
+    assert self.car.settled(10 + ARRIVE_SECONDS + 1.2)
+    self.car.arrive()
+    assert not self.car.settled(20)
+
   def test_pulls_up_again(self):
     self.car.set_car("HONDA_CRV_6G")
     self.draw(10)

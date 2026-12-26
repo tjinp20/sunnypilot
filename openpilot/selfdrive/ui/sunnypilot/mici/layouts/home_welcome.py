@@ -27,6 +27,7 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.home import WAKE_TITLE, WAKE_VERSION
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import car_on_road, my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.still_picture import StillPicture, in_place
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.sky import last_position, local_hour, moon_phase, sun_height
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
@@ -151,6 +152,7 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     self._car_picture = car_on_road.CarOnRoad()
     self._look = DUSK
     self._moon_phase: float | None = None
+    self._road_picture, self._parked_picture = StillPicture(), StillPicture()  # without the car, for while it drives, and with it
     self._footer: rl.Texture | None = None  # the scene behind the status icons, while they fade in
 
     self._platforms = rules.load_platforms()
@@ -176,7 +178,7 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     position = last_position(params.get("LastGPSPositionFused"))
     self._greeting = tr(greeting(local_hour(now, position[1]) if now and position else None))
     self._look = sky_look(now, position)
-    self._moon_phase = moon_phase(now) if now and ui_state.season_scenes else None
+    self._moon_phase = round(moon_phase(now), 3) if now and ui_state.season_scenes else None  # a new picture every 40 minutes is enough
 
     CP = ui_state.CP
     self._car_known = rules.car_known(CP)
@@ -222,14 +224,33 @@ class MiciHomeWelcome(MiciHomeLayoutSP):
     rl.draw_texture_pro(self._footer, source, rect, rl.Vector2(0, 0), 0.0, rl.Color(255, 255, 255, int(255 * (1.0 - progress))))
 
   def _render_scene(self):
-    r = self.rect
+    r, now, look, car = self.rect, rl.get_time(), self._look, self._car_picture
+    scene = self._car_road if car.shown else self._empty_road
+
+    def road(steady: float | None = None):
+      scene.draw(look, now, ROAD_TRAVEL, moon=True, phase=self._moon_phase, steady=steady)
+
+    def car_and_shade():
+      car.draw(scene, look, now)
+      rl.draw_rectangle_gradient_h(0, 0, int(r.width * SHADE_WIDTH), int(r.height), SHADE, rl.BLANK)
+
+    def everything(steady: float | None = None):
+      road(steady)
+      car_and_shade()
+
+    if in_place(r):
+      shows = (scene, look, self._moon_phase, car.name)
+      if car.settled(now):
+        self._parked_picture.draw(shows, everything, scene.stars, scene.star_strengths(look, now))
+      else:
+        self._road_picture.draw(shows, road, scene.stars, scene.star_strengths(look, now))
+        car_and_shade()
+      return
+
     # home slides sideways when the driving screen comes in, and the scene slides with it
     rl.rl_push_matrix()
     rl.rl_translatef(r.x, r.y, 0)
-    scene = self._car_road if self._car_picture.shown else self._empty_road
-    scene.draw(self._look, rl.get_time(), ROAD_TRAVEL, moon=True, phase=self._moon_phase)
-    self._car_picture.draw(scene, self._look, rl.get_time())
-    rl.draw_rectangle_gradient_h(0, 0, int(r.width * SHADE_WIDTH), int(r.height), SHADE, rl.BLANK)
+    everything()
     rl.rl_pop_matrix()
 
   def _render_header(self):

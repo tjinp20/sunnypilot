@@ -86,11 +86,18 @@ def star_field(w: float, h: float, count: int) -> list[Star]:
   return [(rl.Vector2(rng.random() * w, rng.random() * 0.5 * h), 0.8 + rng.random() * 0.8, rng.random() * 6.28) for _ in range(count)]
 
 
-def draw_stars(stars: list[Star], t: float, strength: float) -> None:
-  for position, radius, phase in stars:
-    alpha = strength * (0.55 + 0.45 * math.sin(t * 2.2 + phase))
-    if alpha > 0.02:
-      rl.draw_circle_v(position, radius, color(WHITE, alpha))
+def star_strength(star: Star, t: float, strength: float) -> float:
+  """How bright it is right now, 0 when it does not show."""
+  alpha = strength * (0.55 + 0.45 * math.sin(t * 2.2 + star[2]))
+  return clamp01(alpha) if alpha > 0.02 else 0.0
+
+
+def draw_stars(stars: list[Star], t: float, strength: float, steady: float | None = None) -> None:
+  """With steady they do not twinkle, and all have that strength."""
+  for star in stars:
+    alpha = star_strength(star, t, strength) if steady is None else steady
+    if alpha > 0:
+      rl.draw_circle_v(star[0], star[1], color(WHITE, alpha))
 
 
 def hill_strips(w: float, h: float, cx: float) -> list[list[rl.Vector2]]:
@@ -178,7 +185,7 @@ class RoadScene:
     """center is where the road meets the horizon, half_width how wide it is at the bottom, both as a share of the width."""
     self.w, self.h = w, h
     self.cx, self.half = w * center, w * half_width
-    self._stars = star_field(w, h, self.STARS)
+    self.stars = star_field(w, h, self.STARS)
     self._hills = hill_strips(w, h, self.cx)
     self._moon = self._crescent(w * 0.905, h * 0.19, radius=17, lean=-0.45)
     self._real_moon: tuple[float, list[rl.Vector2]] | None = None  # the phase, and the lit part of the moon at it
@@ -205,11 +212,16 @@ class RoadScene:
       strip += [rl.Vector2(x + right, y + radius * math.sin(a)), rl.Vector2(x + left, y + radius * math.sin(a))]
     return strip
 
-  def draw(self, look: Look, t: float, travel: float, moon: bool = False, phase: float | None = None) -> None:
+  def draw(self, look: Look, t: float, travel: float, moon: bool = False, phase: float | None = None, steady: float | None = None) -> None:
     """t runs the twinkling. travel is how far down the road you are: hold it still and the road stands still.
-    phase is the one of tonight's moon, 0 to 1 from new to new. Without it the moon is always the same crescent."""
-    self._draw_sky(look, t, moon, phase)
+    phase is the one of tonight's moon, 0 to 1 from new to new. Without it the moon is always the same crescent.
+    steady is for a picture of the scene: all stars have that strength."""
+    self._draw_sky(look, t, moon, phase, steady)
     self._draw_road(look, travel)
+
+  def star_strengths(self, look: Look, t: float) -> list[float]:
+    """How bright each star is right now."""
+    return [star_strength(star, t, look.stars) if look.stars > 0.02 else 0.0 for star in self.stars]
 
   def _draw_moon(self, strength: float, phase: float | None) -> None:
     center = rl.Vector2(self.w * 0.905, self.h * 0.19)
@@ -225,13 +237,13 @@ class RoadScene:
     if lit > 0.004:
       rl.draw_triangle_strip(self._real_moon[1], len(self._real_moon[1]), color(MOON, strength))
 
-  def _draw_sky(self, look: Look, t: float, moon: bool, phase: float | None) -> None:
+  def _draw_sky(self, look: Look, t: float, moon: bool, phase: float | None, steady: float | None = None) -> None:
     w, horizon = self.w, self.h * HORIZON
     middle, split = mix(look.top, look.low, 0.42), int(horizon * 0.6)
     rl.draw_rectangle_gradient_v(0, 0, int(w), split, color(look.top), color(middle))
     rl.draw_rectangle_gradient_v(0, split, int(w), int(horizon) - split + 1, color(middle), color(look.low))
     if look.stars > 0.02:
-      draw_stars(self._stars, t, look.stars)
+      draw_stars(self.stars, t, look.stars, steady)
       moonlight = smooth((look.stars - 0.5) / 0.4) if moon else 0.0  # out once it is properly dark
       if moonlight > 0:
         self._draw_moon(moonlight, phase)
