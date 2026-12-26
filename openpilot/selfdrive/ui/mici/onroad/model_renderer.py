@@ -104,6 +104,14 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     self._status = StatusFade(0.1)
     self._visible = 0.0
 
+  def catch_up(self) -> None:
+    """Call this when it is drawn again after a while, so that it does not start with the road from back then."""
+    self._lead_bars = [LeadVehicle(), LeadVehicle()]
+    self._stop_point = StopPoint()
+    if ui_state.received_since_started("modelV2"):
+      self._update_raw_points(ui_state.sm['modelV2'])
+      self._transform_dirty = True
+
   def _draw_offset(self) -> np.ndarray:
     # car space transform maps to rect-origin space
     return np.array([self._rect.x, self._rect.y], dtype=np.float32)

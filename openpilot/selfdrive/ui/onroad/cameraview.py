@@ -47,6 +47,7 @@ class CameraView(Widget):
     self.last_connection_attempt: float = 0.0
 
     self.frame: VisionBuf | None = None
+    self._covered = False  # sunnypilot: something else is drawn over all of it, so it only keeps up with the frames
     self._placeholder_color: rl.Color | None = None
 
     ui_state.add_offroad_transition_callback(self._offroad_transition)
@@ -131,6 +132,9 @@ class CameraView(Widget):
       self._draw_placeholder(rect)
       return
 
+    if self._covered:
+      return
+
     transform = self._calc_frame_matrix(rect)
     src_rect = rl.Rectangle(0, 0, float(self.frame.width), float(self.frame.height))
     # Flip cabin camera horizontally
@@ -157,7 +161,7 @@ class CameraView(Widget):
     self._new_frame = False
 
   def _draw_placeholder(self, rect: rl.Rectangle):
-    if self._placeholder_color:
+    if self._placeholder_color and not self._covered:
       rl.draw_rectangle_rec(rect, self._placeholder_color)
 
   def _frame_color(self) -> tuple[np.ndarray, float]:

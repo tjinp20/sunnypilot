@@ -103,6 +103,8 @@ class UIStateSP:
     self.gap_meter: bool = True
     self.state_lines: bool = True
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
+    self.drawn_road: bool = False
+    self.drawn_road_world: str = ""
     self.drive_art: bool = True
     self.drive_shots: bool = True
     self.shot_watch = ShotWatch()
@@ -315,6 +317,8 @@ class UIStateSP:
     self.car_looks = bool(self.params.get("CarLooks", return_default=True))
     self.car_on_road = bool(self.params.get("CarOnRoad", return_default=True))
     self.developer_ui = self.params.get("DevUIInfo")
+    self.drawn_road = self.params.get_bool("DrawnRoad")
+    self.drawn_road_world = self.params.get("DrawnRoadWorld", return_default=True)
     self.drive_art = bool(self.params.get("DriveArt", return_default=True))
     self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
     self.drive_records = bool(self.params.get("DriveRecords", return_default=True))

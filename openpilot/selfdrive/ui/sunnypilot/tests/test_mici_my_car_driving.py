@@ -86,6 +86,7 @@ class TestMyCarDrivingPages(OpenpilotTestCase):
     page._states_card = FakeToggle()
     page._home_card = FakeToggle()
     page._shots_card = FakeToggle()
+    page._drawn_card = FakeToggle()
     page._sync()
     return page
 

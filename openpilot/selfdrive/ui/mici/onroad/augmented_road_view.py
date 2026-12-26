@@ -23,6 +23,7 @@ from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_strip
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.drawn_road import DrawnRoad
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.gap_line import GapLine
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.state_welcome import StateWelcome
 
@@ -204,6 +205,7 @@ class AugmentedRoadView(CameraView):
     # status strip: the camera takes the side panel's space, and a strip along the bottom shows what the panel's icons did
     self._status_strip = status_strip.StatusStrip()
     self._gap_line = GapLine()
+    self._drawn_road = DrawnRoad()  # takes the place of the camera picture and what the model renderer draws on it
     self._state_welcome = StateWelcome()
     self._fade_texture_wide = gui_app.texture("icons_mici/onroad/onroad_fade.png", gui_app.width, gui_app.height, keep_aspect_ratio=False)
 
@@ -233,6 +235,14 @@ class AugmentedRoadView(CameraView):
     if not self._bookmark_icon.interacting():
       super()._handle_mouse_release(mouse_pos)
 
+  def _pick_road(self, no_alert: bool) -> ModelRenderer:
+    """The drawn road, or what goes on the camera picture. With an alert you always see what the camera sees."""
+    show_drawn = ui_state.drawn_road and gui_app.sunnypilot_ui() and self._drawn_road.ready() and no_alert
+    if self._covered and not show_drawn:
+      self._model_renderer.catch_up()
+    self._covered = show_drawn
+    return self._drawn_road if show_drawn else self._model_renderer
+
   def _render(self, rect: rl.Rectangle):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
@@ -252,7 +262,9 @@ class AugmentedRoadView(CameraView):
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
     # like navigation, the status strip gives way to the stock screen while an alert shows, so alerts look as they always have.
     # only the lane change prompt keeps it, for the light that runs to the side you signal
-    show_strip = status_strip.enabled() and (alert_to_render is None or status_strip.stays_under(alert_to_render))
+    no_alert = alert_to_render is None or status_strip.stays_under(alert_to_render)
+    show_strip = status_strip.enabled() and no_alert
+    road = self._pick_road(no_alert)
 
     # Create inner content area with border padding. Without navigation or the status strip, the black side panel is on the left
     side_panel = 0 if show_navigation or show_strip else SIDE_PANEL_WIDTH
@@ -280,8 +292,8 @@ class AugmentedRoadView(CameraView):
       ui_state.look_at_road(self.frame)
 
     # Draw all UI overlays
-    self._model_renderer.render(self._content_rect)
-    self._gap_line.draw(self._model_renderer, self._content_rect, hud_rect, alert_to_render is None)
+    road.render(self._content_rect)
+    self._gap_line.draw(road, self._content_rect, hud_rect, alert_to_render is None)
 
     # Fade out bottom of overlays for looks
     fade_texture = self._fade_texture_wide if show_strip and not show_navigation else self._fade_texture
@@ -358,7 +370,7 @@ class AugmentedRoadView(CameraView):
     if show_strip:
       return  # the strip shows steering and speed status in place of the wheel and following distance icons
     self._long_indicator.set_should_draw(not show_navigation or not self._hud_renderer.drawing_top_icons())
-    self._long_indicator.set_has_lead(ui_state.started and self._model_renderer.has_lead)
+    self._long_indicator.set_has_lead(ui_state.started and (self._drawn_road if self._covered else self._model_renderer).has_lead)
     self._long_indicator.render(left_rect)
     self._hud_renderer.render_steering_wheel(left_rect)
 

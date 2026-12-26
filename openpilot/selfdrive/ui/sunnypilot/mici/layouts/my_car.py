@@ -20,6 +20,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPag
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_shot import saved_shots
 from openpilot.sunnypilot.selfdrive.ui.home_place import HOME_METERS
+from openpilot.sunnypilot.selfdrive.ui.road_worlds import DEFAULT_WORLD
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place, meters_between
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -119,6 +120,8 @@ ART_PARAM = "DriveArt"
 SHOTS_PARAM = "DriveShots"
 ELECTRIC_PARAM = "ElectricGlow"
 HOME_WELCOME_PARAM = "HomeWelcome"
+DRAWN_ROAD_PARAM = "DrawnRoad"
+DRAWN_WORLD_PARAM = "DrawnRoadWorld"
 
 
 @dataclass(frozen=True)
@@ -212,6 +215,23 @@ LOOK_SWITCHES = (
 LOOKS_TITLE = tr_noop("looks")
 LOOKS_HINT = tr_noop("glow, recap, chimes")
 
+DRAWN_SWITCHES = (
+  DeviceSwitch(DRAWN_ROAD_PARAM, tr_noop("drawn road"), tr_noop("instead of camera"),
+               tr_noop("Shows a drawn road with your car on it instead of the camera picture. The lanes, the bends and up to two cars ahead are what " +
+                       "sunnypilot sees. It does not show cars beside or behind you. The camera picture comes back for every warning.")),
+)
+DRAWN_TITLE, DRAWN_OFF = tr_noop("drawn road"), tr_noop("off")
+# what it goes through: all of road_worlds.WORLDS, with a title and a hint
+WORLD_TEXT = {
+  "mountains": (tr_noop("mountains"), tr_noop("pines and snow")),
+  "coast": (tr_noop("coast"), tr_noop("sea and palms")),
+  "desert": (tr_noop("desert"), tr_noop("cactus, red rock")),
+  "fall": (tr_noop("fall"), tr_noop("falling leaves")),
+  "city": (tr_noop("city"), tr_noop("always at night")),
+  "winter": (tr_noop("winter"), tr_noop("northern lights")),
+  "moon": (tr_noop("moon"), tr_noop("earth in the sky")),
+}
+
 HOME_SWITCHES = (
   DeviceSwitch(HOME_WELCOME_PARAM, tr_noop("welcome home"), tr_noop("when you park"),
                tr_noop("When you park at home, the lights of a house come on before the drive recap. " +
@@ -279,7 +299,7 @@ class CarSettingToggle(BigToggle):
 
 
 SWITCH_PARAMS = {switch.param: (switch.param, *switch.also)
-                 for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES, *HOME_SWITCHES)}
+                 for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES, *DRAWN_SWITCHES, *HOME_SWITCHES)}
 
 
 def set_device_switch(param: str, state: bool):
@@ -322,6 +342,32 @@ class SwitchPage(NavScroller):
   def _sync(self):
     self._last_sync = rl.get_time()
     sync_device_toggles(self._toggles)
+
+
+class DrawnRoadPage(SwitchPage):
+  """The switch for the drawn road, and a card for each of its worlds, the current one lit."""
+
+  def __init__(self):
+    super().__init__(DRAWN_SWITCHES)
+    self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name)) for name, (title, hint) in WORLD_TEXT.items()}
+    for card in self._world_cards.values():
+      card.set_visible(lambda: ui_state.drawn_road)
+    self._scroller.add_widgets(list(self._world_cards.values()))
+
+  def _sync(self):
+    super()._sync()
+    for name, card in self._world_cards.items():
+      card.set_checked(name == current_world())
+
+  def _pick(self, name: str):
+    ui_state.params.put(DRAWN_WORLD_PARAM, name, block=True)
+    ui_state.update_params()
+    self._sync()
+
+
+def current_world() -> str:
+  name = ui_state.params.get(DRAWN_WORLD_PARAM, return_default=True)
+  return name if name in WORLD_TEXT else DEFAULT_WORLD
 
 
 def home_hint() -> HomeHint:
@@ -402,6 +448,8 @@ class MyCarLayoutMici(NavScroller):
     self._looks_page = SwitchPage(LOOK_SWITCHES)
     self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
 
+    self._drawn_page = DrawnRoadPage()
+    self._drawn_card = driving.ValueCard(tr(DRAWN_TITLE), "", lambda: gui_app.push_widget(self._drawn_page))
     self._home_page = HomePage()
     self._home_card = driving.ValueCard(tr(HOME_TITLE), "", lambda: gui_app.push_widget(self._home_page))
     self._states_page = StatesPage()
@@ -416,7 +464,8 @@ class MyCarLayoutMici(NavScroller):
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
                                 self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._home_card, self._states_card, self._shots_card])
+                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._drawn_card,
+                                self._home_card, self._states_card, self._shots_card])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -451,6 +500,9 @@ class MyCarLayoutMici(NavScroller):
     if self._shots_card.get_value() != shots:
       self._shots_card.set_value(shots)
 
+    drawn = tr(WORLD_TEXT[current_world()][0] if params.get_bool(DRAWN_ROAD_PARAM) else DRAWN_OFF)
+    if self._drawn_card.get_value() != drawn:
+      self._drawn_card.set_value(drawn)
     home = tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)
     if self._home_card.get_value() != home:
       self._home_card.set_value(home)

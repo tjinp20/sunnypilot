@@ -80,6 +80,7 @@ class TestMyCarPage(OpenpilotTestCase):
     page._states_card = FakeToggle()
     page._home_card = FakeToggle()
     page._shots_card = FakeToggle()
+    page._drawn_card = FakeToggle()
     page._sync()
     return page
 
@@ -223,6 +224,29 @@ class TestMyCarPage(OpenpilotTestCase):
     description, = (switch.description for switch in my_car.LOOK_SWITCHES if switch.param == "DriveShots")
     assert f"newest {MOST_SHOTS} are kept" in description
 
+  def test_drawn_road_and_its_worlds(self):
+    page = self.open_page(CRV)
+    assert page._drawn_card.value == "off" and not self.params.get("DrawnRoad", return_default=True)  # until someone turns it on
+    drawn: Any = object.__new__(my_car.DrawnRoadPage)
+    drawn._last_sync, drawn._toggles = 0.0, {my_car.DRAWN_ROAD_PARAM: FakeToggle()}
+    drawn._world_cards = {name: FakeToggle() for name in my_car.WORLD_TEXT}
+    drawn._sync()
+    assert not drawn._toggles[my_car.DRAWN_ROAD_PARAM].checked
+    assert [name for name, card in drawn._world_cards.items() if card.checked] == ["mountains"]
+
+    my_car.set_device_switch(my_car.DRAWN_ROAD_PARAM, True)
+    page._sync()
+    assert page._drawn_card.value == "mountains"
+    for name, (title, _) in my_car.WORLD_TEXT.items():
+      drawn._pick(name)
+      page._sync()
+      assert self.params.get("DrawnRoadWorld") == name and page._drawn_card.value == title
+      assert [other for other, card in drawn._world_cards.items() if card.checked] == [name]
+    self.params.put("DrawnRoadWorld", "atlantis", block=True)  # from another version
+    drawn._sync()
+    page._sync()
+    assert page._drawn_card.value == "mountains" and drawn._world_cards["mountains"].checked
+
   def test_red_light_switch_is_three_settings(self):
     self.open_page(CRV)
     toggles: Any = {my_car.RED_LIGHT_PARAM: FakeToggle()}
@@ -240,7 +264,8 @@ class TestMyCarPage(OpenpilotTestCase):
     looks = {key for keys in my_car.SWITCH_PARAMS.values() for key in keys}
     assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
                      "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled",
-                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome", "DriveShots"}
+                     "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome", "DriveShots",
+                     "DrawnRoad"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched
