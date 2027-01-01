@@ -4,6 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import itertools
 import math
 import random
 import threading
@@ -24,10 +25,11 @@ from openpilot.selfdrive.ui.mici.onroad import status
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.onroad import cameraview
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad import drawn_road, side_roads
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import drawn_road, real_lines, side_roads
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.drawn_road import EYE, HORIZON, ROAD_LEAST, ROAD_MOST, DrawnRoad, Side, uncovered
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.sunnypilot.selfdrive.ui.car_pictures import CAR_PICTURES
+from openpilot.sunnypilot.selfdrive.ui.lane_paint import Kind, Paint
 from openpilot.sunnypilot.selfdrive.ui.map_roads import Fix
 from openpilot.sunnypilot.selfdrive.ui.road_map import RoadMap, Way
 from openpilot.sunnypilot.selfdrive.ui.road_shapes import Shapes, lay
@@ -88,20 +90,21 @@ class DrawnRoadCase(OpenpilotTestCase):
     super().setUp()
     self.drawing = Drawing()
     self.messages: dict[str, Any] = {name: getattr(messaging.new_message(name), name) for name in
-                                     ("modelV2", "carState", "carOutput", "radarState", "selfdriveState", "selfdriveStateSP", "modelDataV2SP")}
+                                     ("modelV2", "carState", "carOutput", "radarState", "selfdriveState", "selfdriveStateSP", "modelDataV2SP", "radarTracks")}
     self.drive()
     sm: Any = mock.MagicMock()
     sm.__getitem__.side_effect = lambda name: self.messages[name]
-    sm.updated = {"modelV2": True, "radarState": True, "modelDataV2SP": True}
-    sm.valid = {"radarState": True, "selfdriveStateSP": False}
+    sm.updated = {"modelV2": True, "radarState": True, "modelDataV2SP": True, "radarTracks": True}
+    sm.valid = {"radarState": True, "selfdriveStateSP": False, "radarTracks": True}
     sm.alive = {"modelV2": True}
     sm.frame = 0
     self.sm = sm
     self.car = SimpleNamespace(carFingerprint=CRV)
     self.received = {"modelV2", "extrinsicsCalibration"}
     self.patch(ui_state, sm=sm, status=UIStatus.ENGAGED, darkness=0.0, sun=None, sun_climbing=False, rain_watch=SimpleNamespace(amount=0.0),
-               drawn_road=True, drawn_road_world="mountains", rainbow_path=False, has_longitudinal_control=False,
+               drawn_road=True, drawn_road_world="mountains", drawn_road_car=True, rainbow_path=False, has_longitudinal_control=False,
                map_roads=SimpleNamespace(shapes=None, fix=None, knows=None, tell=lambda half: True),
+               next_lanes=True, real_lines=True, lane_lines=SimpleNamespace(paint=None, free=False, ask=mock.Mock(return_value=True)),
                active_bundle=None, received_since_started=lambda service: service in self.received)
     self.patch(drawn_road, rl=self.drawing, draw_polygon=self.drawing.polygon, detected_car=lambda: self.car, screen_scale=lambda: 1)
     self.patch(status, rl=self.drawing)
@@ -425,6 +428,162 @@ class TestDrawnRoad(DrawnRoadCase):
         self.frames(road)
         seen.add(tuple(call.args[-1][0] for call in glow.call_args_list if len(call.args) == 7))
     assert seen == {(), (-1,)}
+
+
+class TestWithoutYourCar(DrawnRoadCase):
+  def setUp(self):
+    super().setUp()
+    ui_state.drawn_road_car = False
+
+  def pictures(self, road: DrawnRoad) -> list[str]:
+    """Which of its pictures are on the screen."""
+    names = {id(texture): name for name, texture in road._textures.items()}
+    return [names[id(args[0])] for name, args in self.drawing.calls if name == "draw_texture_pro" and id(args[0]) in names]
+
+  def path(self) -> np.ndarray:
+    """The polygon between its two lines."""
+    return next(args[1] for name, args in self.drawing.calls if name == "polygon" and args[3] is not None and args[1][:, 1].max() > 100)
+
+  def test_only_your_car_is_gone(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.lead(30.0)
+    self.messages["carState"].leftBlinker = self.messages["carState"].brakePressed = True
+    ui_state.rain_watch.amount = 1.0
+    for shown in (False, True, False):
+      ui_state.drawn_road_car = shown
+      self.frames(road, 40)
+      seen = self.pictures(road)
+      assert any(name.startswith("car ") for name in seen) == shown
+      assert any(name.startswith("other ") for name in seen)
+
+  def test_the_path_comes_from_under_you(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    for shown in (False, True):
+      ui_state.drawn_road_car = shown
+      self.frames(road, 60)
+      path = self.path()
+      assert (path[:, 1].max() > SCREEN.height) == (not shown)
+      near = path[path[:, 1] > path[:, 1].max() - 1]
+      assert abs(near[:, 0].mean() - (SCREEN.x + SCREEN.width / 2)) < 1
+
+  def test_standing_still_the_path_stays_under_you(self):
+    """The model's points are almost on top of each other then, so which way they go says nothing about what is behind them."""
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.drive(speed=0.0)
+    position = self.messages["modelV2"].position
+    position.x, position.y = np.linspace(0, 1e-3, len(X)).tolist(), np.linspace(0, 0.2, len(X)).tolist()
+    self.frames(road, 60)
+    path = self.path()
+    assert np.isfinite(path).all()
+    near = path[path[:, 1] > SCREEN.height]
+    assert len(near) and abs(near[:, 0].mean() - (SCREEN.x + SCREEN.width / 2)) < 2
+
+  def test_every_world_by_day_and_by_night(self):
+    for world in WORLDS:
+      ui_state.drawn_road_world = world
+      road = DrawnRoad()
+      assert self.painted(road)
+      for darkness, rain in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)):
+        ui_state.darkness, ui_state.rain_watch.amount = darkness, rain
+        self.frames(road, 3)
+        assert np.isfinite(self.drawing.numbers()).all()
+
+  def test_no_path_while_you_drive_yourself(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    ui_state.status = UIStatus.DISENGAGED
+    self.frames(road, 120)
+    with mock.patch.object(road, "_draw_way") as way:
+      self.frames(road)
+      assert not way.called
+
+
+class TestNextLanes(DrawnRoadCase):
+  """The cars ahead in the lanes next to yours, see test_next_lanes.py for what is one."""
+
+  def radar(self, *cars: tuple[float, float, float]) -> None:
+    """How far ahead, how far to the right, and how much faster than you."""
+    self.messages["radarTracks"].points = [{"trackId": i, "dRel": ahead, "yRel": -right, "vRel": speed} for i, (ahead, right, speed) in enumerate(cars)]
+
+  def drawn(self, road: DrawnRoad) -> list[tuple[float, float]]:
+    """Where other cars are on the screen, in the order they are drawn: the middle and the width."""
+    textures = {id(texture) for name, texture in road._textures.items() if name.startswith("other ") and not name.endswith("lights")}
+    places = [args[2] for name, args in self.drawing.calls if name == "draw_texture_pro" and id(args[0]) in textures]
+    return [(place.x + place.width / 2, place.width) for place in places]
+
+  def test_they_are_in_their_lanes_and_the_near_ones_cover_the_far_ones(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.lead(40.0)
+    self.radar((25.0, LANE, 0.0), (60.0, -LANE, 1.0), (40.0, 0.0, 0.0))
+    self.frames(road, 90)
+    cars, middle = self.drawn(road), SCREEN.x + SCREEN.width / 2
+    assert len(cars) == 3
+    assert [width for _, width in cars] == sorted(width for _, width in cars)
+    assert cars[0][0] < middle - 5 and abs(cars[1][0] - middle) < 3 and cars[2][0] > middle + 20
+
+  def test_they_come_and_go_softly(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.radar((25.0, LANE, 0.0))
+    self.frames(road, 90)
+    (shown,) = road._next_cars.values()
+    assert shown.there == 1
+    self.radar()
+    strengths = []
+    for _ in range(90):
+      self.frames(road)
+      strengths.append(shown.there)
+    assert strengths[30] == 1 and strengths[-1] == 0 and not road._next_cars
+    assert max(a - b for a, b in itertools.pairwise(strengths)) < 0.06
+
+  def test_off_or_without_a_radar_there_are_none(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.radar((25.0, LANE, 0.0))
+    self.frames(road, 90)
+    assert len(self.drawn(road)) == 1
+    ui_state.next_lanes = False
+    self.frames(road)
+    assert not self.drawn(road)
+    ui_state.next_lanes, self.sm.valid["radarTracks"] = True, False
+    self.frames(road, 90)
+    assert not self.drawn(road)
+
+  def test_it_starts_over_after_a_break(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.radar((25.0, LANE, 0.0))
+    self.frames(road, 90)
+    self.drawing.now += 20
+    self.radar((70.0, -LANE, 0.0))
+    self.frames(road)
+    assert not self.drawn(road)
+    self.frames(road, 60)
+    assert len(self.drawn(road)) == 1
+
+  def test_they_say_nothing_about_the_car_you_follow(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    ui_state.has_longitudinal_control = self.messages["selfdriveState"].enabled = True
+    self.radar((25.0, LANE, 0.0))
+    with mock.patch.object(road, "lead_bar", wraps=road.lead_bar) as bar:
+      self.frames(road, 90)
+    assert road._next_cars and not road.has_lead and not bar.called
+
+  def test_every_world_by_day_and_by_night(self):
+    self.radar((6.0, LANE, 0.0), (25.0, -LANE, 2.0), (70.0, LANE, -1.0))
+    for world in WORLDS:
+      ui_state.drawn_road_world = world
+      road = DrawnRoad()
+      assert self.painted(road)
+      for darkness, rain in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0)):
+        ui_state.darkness, ui_state.rain_watch.amount = darkness, rain
+        self.frames(road, 40)
+        assert len(self.drawn(road)) == 3 + 3 * (rain > 0 and road._wet > 0) and np.isfinite(self.drawing.numbers()).all()
 
 
 class TestBuildings(OpenpilotTestCase):
@@ -762,3 +921,233 @@ class TestSideRoads(DrawnRoadCase):
     self.go(road, 1 / 60)
     assert road._side_roads.seen < 0.3
     np.testing.assert_allclose(road._side_roads.moved, self.map.along, atol=0.5)
+
+
+class TestRealLines(DrawnRoadCase):
+  def setUp(self):
+    super().setUp()
+    self.now = 50.0
+    self.map: Any = ui_state.map_roads
+    self.camera: Any = ui_state.lane_lines
+    self.patch(side_roads, time=SimpleNamespace(monotonic=lambda: self.now))
+    self.patch(real_lines, time=SimpleNamespace(monotonic=lambda: self.now))
+    self.edges(-7.0, 8.0)
+
+  def edges(self, *at: float, lines: tuple[float, ...] = (-5.4, -1.8, 1.8, 5.4), probs: tuple[float, ...] = (0.9, 0.95, 0.95, 0.9),
+            unsure: float = 0.3) -> None:
+    model = self.messages["modelV2"]
+    for line, side in zip([*model.laneLines, *model.roadEdges], (*lines, *at), strict=True):
+      line.y = [float(side)] * len(X)
+    model.laneLineProbs, model.roadEdgeStds = [float(prob) for prob in probs], [unsure] * 2
+
+  def paint(self, road: DrawnRoad, *kinds: Kind, sides: tuple[float, ...] = (-5.4, -1.8, 1.8, 5.4), yellow: int | None = None) -> None:
+    self.camera.paint = Paint(road._travel, np.array(sides), kinds, np.array([9.0 if i == yellow else 0.5 for i in range(4)]))
+
+  def road(self) -> DrawnRoad:
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.frames(road, 2)
+    return road
+
+  def at(self, road: DrawnRoad, edge: int, ahead: float = 20.0) -> float:
+    return float(np.interp(ahead, drawn_road.AHEAD, road._edges[edge]))
+
+  def strokes(self, road: DrawnRoad) -> list[tuple[float, float, tuple]]:
+    """The lines without gaps: where they are 20 m ahead, how strong, and their color."""
+    return sorted((round(float(np.interp(20, drawn_road.AHEAD, stroke.where)), 2), round(stroke.strength, 2), stroke.tint) for stroke in road._strokes())
+
+  def test_as_before_until_it_knows(self):
+    self.edges(-9.0, 9.0)
+    road = self.road()
+    real = [self.strokes(road), [name for name, _ in self.drawing.calls]]
+    with mock.patch.object(ui_state, "real_lines", False):
+      road = self.road()
+      assert [self.strokes(road), [name for name, _ in self.drawing.calls]] == real
+      assert [side for side, *_ in real[0]] == [-9 + drawn_road.EDGE_IN, 9 - drawn_road.EDGE_IN]
+
+  def test_a_solid_line_closes_its_gaps(self):
+    self.edges(-12.0, 12.0, unsure=3.0)  # more lanes on both sides
+    road = self.road()
+    self.paint(road, Kind.DASHED, Kind.SOLID, Kind.DASHED, Kind.SOLID)
+    seen = []
+    for _ in range(50):
+      self.frames(road)
+      seen.append(list(road._real.solid))
+    steps = np.diff(seen, axis=0)
+    assert (steps >= 0).all() and steps.max() < 0.05  # bit by bit
+    np.testing.assert_allclose(seen[-1], [0, 1, 0, 1])
+    assert [side for side, strength, _ in self.strokes(road) if strength == 1] == [-1.8, 5.4] and len(self.strokes(road)) == 4
+    dashes = sum(len(args[0]) for name, args in self.drawing.calls if name == "triangles")
+    assert dashes == 2 * drawn_road.DASHES * 6  # the other two
+
+  def test_the_last_line_is_the_edge_line_and_past_it_is_the_shoulder(self):
+    self.edges(-6.6, 8.2)
+    road = self.road()
+    self.paint(road, Kind.SOLID, Kind.DASHED, Kind.DASHED, Kind.SOLID)
+    self.frames(road, 90)
+    assert road._real.last == [0, 3] and road._real.strip == [1, 1]
+    assert [side for side, *_ in self.strokes(road)] == [-5.4, 5.4]  # and none along the edge of the road any more
+    wide, lanes = [args[1] for name, args in self.drawing.calls if name == "polygon" and len(args[1]) == 2 * len(drawn_road.AHEAD)][:2]
+    assert np.ptp(wide[:, 0]) > np.ptp(lanes[:, 0]) * 1.15
+    np.testing.assert_allclose([self.at(road, 0), self.at(road, 1)], [-6.6, 8.2], atol=0.05)
+
+  def test_a_lane_past_a_solid_line_is_no_shoulder(self):
+    self.edges(-6.0, 7.4, probs=(0.0, 0.95, 0.95, 0.0))
+    road = self.road()
+    self.paint(road, Kind.UNKNOWN, Kind.SOLID, Kind.SOLID, Kind.UNKNOWN)
+    self.frames(road, 90)
+    assert road._real.last == [1, 2] and road._real.strip == [0, 0]  # 4.2 m on the left, where the others come from, and 5.6 m on the right
+    self.edges(-6.0, 5.6, probs=(0.0, 0.95, 0.95, 0.0))
+    for _ in range(4):
+      self.paint(road, Kind.UNKNOWN, Kind.SOLID, Kind.SOLID, Kind.UNKNOWN)
+      self.frames(road, 30)
+    assert road._real.strip == [0, 1]
+    self.map.fix = Fix(self.now, 1, 0.0, True, one_way=True, lanes=1)
+    self.paint(road, Kind.UNKNOWN, Kind.SOLID, Kind.SOLID, Kind.UNKNOWN)
+    self.frames(road, 90)
+    assert road._real.strip == [1, 1]  # nobody comes from there
+
+  def test_a_narrow_rest_of_the_road_is_a_shoulder_even_with_worn_paint(self):
+    self.edges(-7.0, 7.0)
+    road = self.road()
+    self.frames(road, 90)
+    assert road._real.strip == [1, 1] and road._real.solid[0] == road._real.solid[3] == 1
+    self.edges(-7.0, 7.0, unsure=2.5)  # the model does not know where the road ends
+    self.frames(road, 90)
+    assert road._real.strip == [0, 0]
+
+  def test_with_gaps_it_is_no_edge_line(self):
+    self.edges(-9.0, 9.0)
+    road = self.road()
+    self.paint(road, Kind.DASHED, Kind.DASHED, Kind.DASHED, Kind.DASHED)
+    self.frames(road, 90)
+    assert road._real.strip == [0, 0] and not any(road._real.solid)
+
+  def test_a_line_past_the_edge_of_the_road_is_none_of_yours(self):
+    self.edges(-3.0, 3.2)
+    road = self.road()
+    self.frames(road, 90)
+    assert road._real.last == [1, 2]
+    np.testing.assert_allclose([self.at(road, 0), self.at(road, 1)], [-3.0, 3.2], atol=0.05)
+
+  def test_the_edge_does_not_wobble(self):
+    road = self.road()
+    self.paint(road, Kind.SOLID, Kind.DASHED, Kind.DASHED, Kind.SOLID)
+    seen = []
+    for i in range(200):
+      self.edges(-7.0, 7.8 + (0.2 if i % 24 < 12 else -0.2))
+      self.frames(road)
+      seen.append(self.at(road, 1))
+    assert np.ptp(seen[100:]) < 0.15
+
+  def test_nothing_jumps_in_a_lane_change(self):
+    self.edges(-10.6, 7.0)
+    road = self.road()
+    lines = np.array([-9.0, -5.4, -1.8, 1.8, 5.4])  # solid, gaps, gaps, gaps, solid, and you go one to the left
+    kinds = (Kind.SOLID, Kind.DASHED, Kind.DASHED, Kind.DASHED, Kind.SOLID)
+    before = None
+    for i in range(240):
+      over = 3.6 * min(max(i - 60, 0) / 120, 1.0)
+      first = 1 if over < 1.8 else 0
+      sides = tuple((lines + over)[first:first + 4])
+      self.edges(-10.6 + over, 7.0 + over, lines=sides)
+      if i % 12 == 0:
+        self.paint(road, *kinds[first:first + 4], sides=sides)
+      self.frames(road)
+      now = {round(side - over, 1): strength for side, strength, _ in self.strokes(road)}
+      if before is not None:
+        assert all(abs(now.get(side, 0) - before.get(side, 0)) < 0.1 for side in (-5.4, -1.8, 1.8)), (i, before, now)
+      before = now
+    assert road._real.last == [0, 3] and road._real.solid == [1, 0, 0, 0]
+
+  def test_yellow_by_day_is_what_the_camera_sees(self):
+    road = self.road()
+    self.paint(road, Kind.DASHED, Kind.SOLID, Kind.DASHED, Kind.SOLID, yellow=1)
+    self.map.fix = Fix(self.now, 1, 0.0, True, one_way=True, lanes=3)
+    self.frames(road, 60)
+    np.testing.assert_allclose(road._real.yellow, [0, 1, 0, 0])
+    red, _, blue = road._line_tint(1)
+    assert red - blue > 80 > 40 > abs(road._line_tint(2)[0] - road._line_tint(2)[2])
+
+  def test_yellow_at_night_is_what_the_map_says(self):
+    ui_state.darkness = 1.0
+    solid, gaps, unknown = Kind.SOLID, Kind.DASHED, Kind.UNKNOWN
+    for kinds, one_way, lanes, where in (((gaps, unknown, gaps, solid), False, 2, [0, 1, 0, 0]), ((solid, gaps, gaps, solid), False, 4, [1, 0, 0, 0]),
+                                         ((solid, gaps, gaps, solid), True, 3, [1, 0, 0, 0]), ((gaps, gaps, gaps, solid), True, 4, [0, 0, 0, 0])):
+      with self.subTest(kinds=kinds, one_way=one_way, lanes=lanes):
+        self.edges(-9.0, 9.0)
+        road = self.road()
+        self.paint(road, *kinds, yellow=2)  # a street light
+        self.map.fix = Fix(self.now, 1, 0.0, True, one_way=one_way, lanes=lanes)
+        self.frames(road, 60)
+        np.testing.assert_allclose(road._real.yellow, where)
+    for fix in (None, Fix(self.now, 1, 0.0, False), Fix(self.now - 60, 1, 0.0, True)):
+      self.map.fix = fix
+      self.frames(road, 60)
+      assert not any(road._real.yellow)
+
+  def test_old_news_is_forgotten(self):
+    self.edges(-12.0, 12.0)
+    road = self.road()
+    self.paint(road, Kind.SOLID, Kind.SOLID, Kind.SOLID, Kind.SOLID)
+    self.frames(road, 60)
+    assert all(road._real.solid)
+    self.frames(road, 200)  # more than 60 m
+    assert not any(road._real.solid)
+
+  def test_the_edge_line_is_open_where_a_road_meets_yours(self):
+    self.map.shapes = crossing()
+    self.edges(-6.6, 8.2)
+    road = self.road()
+    for i in range(120):
+      self.now += 1 / 60
+      self.paint(road, Kind.SOLID, Kind.SOLID, Kind.DASHED, Kind.SOLID, yellow=1)
+      self.map.fix = Fix(self.now, 1, i * 25 / 60, True)
+      self.frames(road)
+    assert road._side_shown and road._real.strip == [1, 1]
+    left, middle, right = sorted(road._strokes(), key=lambda stroke: stroke.where[0])
+    meets = 100 - road._side_roads.moved
+    for stroke in (left, middle, right):
+      assert any(start < meets < stop for start, stop in stroke.open_at)
+    assert np.isfinite(self.drawing.numbers()).all()
+
+  def test_what_it_asks(self):
+    lines = self.camera
+    self.messages["extrinsicsCalibration"] = SimpleNamespace(rpyCalib=[0.0, 0.01, 0.0])
+    self.messages["deviceState"] = SimpleNamespace(deviceType="mici")
+    self.messages["narrowRoadCameraState"] = SimpleNamespace(sensor="os04c10")
+    self.sm.recv_frame = {"extrinsicsCalibration": 1}
+    self.messages["modelV2"].frameId = 1234
+    for line in self.messages["modelV2"].laneLines:
+      line.z = [1.2] * len(X)
+    road = self.road()
+    lines.ask.assert_not_called()  # it is not free
+    lines.free = True
+    self.frames(road, 60)
+    assert 4 <= lines.ask.call_count <= 5
+    look = lines.ask.call_args.args[0]
+    assert look.frame == 1234 and look.seen.all() and road._travel - 0.5 * 25 < look.travel <= road._travel
+    np.testing.assert_allclose(look.sides[:, 0], [-5.4, -1.8, 1.8, 5.4], atol=1e-5)
+    u, v, depth = look.picture_from_road @ np.array([10.0, 0.0, 1.2])
+    assert abs(u / depth - 672) < 30 and 380 < v / depth < 760
+    lines.ask.reset_mock()
+    self.messages["carState"].vEgo = 1.0  # nothing new to see
+    self.frames(road, 60)
+    self.messages["carState"].vEgo = 25.0
+    self.sm.recv_frame["extrinsicsCalibration"] = 2
+    self.messages["extrinsicsCalibration"].rpyCalib = []
+    self.frames(road, 60)
+    lines.ask.assert_not_called()
+
+  def test_nonsense(self):
+    road = self.road()
+    random = np.random.default_rng(3)
+    for _ in range(300):
+      self.edges(*random.uniform(-20, 20, 2), lines=tuple(random.uniform(-15, 15, 4)), probs=tuple(random.uniform(0, 1, 4)), unsure=float(random.uniform(0, 4)))
+      ui_state.darkness = float(random.uniform(0, 1))
+      self.paint(road, *(Kind(int(kind)) for kind in random.integers(0, 3, 4)), sides=tuple(random.uniform(-15, 15, 4)), yellow=int(random.integers(0, 5)))
+      self.map.fix = Fix(self.now, 1, 0.0, bool(random.integers(0, 2)), bool(random.integers(0, 2)), int(random.integers(0, 5)))
+      self.frames(road, 2)
+      assert np.isfinite(self.drawing.numbers()).all()
+      width = road._edges[1] - road._edges[0]
+      assert (width >= 2 * ROAD_LEAST - 1e-3).all() and (width <= 2 * ROAD_MOST + 1e-3).all()

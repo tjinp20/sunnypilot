@@ -49,6 +49,7 @@ class Follower:
     self._laid_half = 0.0
     self._line: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None  # some of your road, in degrees and meters along it
     self._stay: int | None = None
+    self._one_way, self._lanes = False, 0  # your road
     self._number = 0
     self._doubt = 0  # looks in a row at which it seemed to be another road, or none
 
@@ -64,7 +65,8 @@ class Follower:
     self._doubt = 0 if known else self._doubt + 1
     news: list[Shapes | Fix] = []
     if spot is not None and (known or self._route is None or self._doubt >= SURE):
-      self._stay = self._map.ways[spot.way].number
+      way = self._map.ways[spot.way]
+      self._stay, self._one_way, self._lanes = way.number, way.one_way, way.lanes
       if not known or self._along(here) > AGAIN or abs(self.half - self._laid_half) > WIDER:
         route = self._map.route(spot)
         if turned(route, 0.0, heading) < STRAIGHT:
@@ -72,7 +74,7 @@ class Follower:
     if self._route is None or (self._doubt >= SURE and not news):
       return [Fix(now, self._number, 0.0, False)]
     along = self._along(here)
-    return [*news, Fix(now, self._number, along, turned(self._route, along, heading) < STRAIGHT)]
+    return [*news, Fix(now, self._number, along, turned(self._route, along, heading) < STRAIGHT, self._one_way, self._lanes)]
 
   def _along(self, here: np.ndarray) -> float:
     assert self._route is not None

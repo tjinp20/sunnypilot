@@ -122,7 +122,10 @@ ELECTRIC_PARAM = "ElectricGlow"
 HOME_WELCOME_PARAM = "HomeWelcome"
 DRAWN_ROAD_PARAM = "DrawnRoad"
 DRAWN_WORLD_PARAM = "DrawnRoadWorld"
+DRAWN_CAR_PARAM = "DrawnRoadCar"
 SIDE_ROADS_PARAM = "DrawnRoadSideRoads"
+REAL_LINES_PARAM = "DrawnRoadRealLines"
+NEXT_LANES_PARAM = "DrawnRoadNextLanes"
 
 
 @dataclass(frozen=True)
@@ -220,10 +223,20 @@ DRAWN_SWITCHES = (
   DeviceSwitch(DRAWN_ROAD_PARAM, tr_noop("drawn road"), tr_noop("instead of camera"),
                tr_noop("Shows a drawn road with your car on it instead of the camera picture. The lanes, the bends and up to two cars ahead are what " +
                        "sunnypilot sees. It does not show cars beside or behind you. The camera picture comes back for every warning.")),
+  DeviceSwitch(DRAWN_CAR_PARAM, tr_noop("your car"), tr_noop("or just its path"),
+               tr_noop("Shows your own car on the drawn road, with its brake lights and blinkers. Turn it off to see just the road, up to two cars " +
+                       "ahead and, while sunnypilot steers, the path it plans to take.")),
   DeviceSwitch(SIDE_ROADS_PARAM, tr_noop("side roads"), tr_noop("from your maps"),
                tr_noop("Shows the side streets, forks and ramps that meet your road. They come from the maps you downloaded and from GPS, not from " +
                        "the camera, so a new road can be missing and they can be a few car lengths off. It is only a picture: the car does " +
                        "not steer or brake by it.")),
+  DeviceSwitch(REAL_LINES_PARAM, tr_noop("real lines"), tr_noop("as the camera sees them"),
+               tr_noop("Shows which lane lines are solid and which have gaps, yellow lines, and the shoulder past the last line. It takes a " +
+                       "few seconds of driving to tell. Where the paint is worn or covered, a line has gaps, as without this. A place to park looks " +
+                       "like a shoulder. It is only a picture: the car does not steer or brake by it.")),
+  DeviceSwitch(NEXT_LANES_PARAM, tr_noop("next lanes"), tr_noop("cars your radar sees"),
+               tr_noop("Also shows moving cars ahead in the lanes next to yours, as this car's radar follows them. It can miss one or draw it a little " +
+                       "off, and it does not see beside or behind you. Always look for yourself before you change lanes.")),
 )
 DRAWN_TITLE, DRAWN_OFF = tr_noop("drawn road"), tr_noop("off")
 # what it goes through: all of road_worlds.WORLDS, with a title and a hint
@@ -356,7 +369,9 @@ class DrawnRoadPage(SwitchPage):
 
   def __init__(self):
     super().__init__(DRAWN_SWITCHES)
-    self._toggles[SIDE_ROADS_PARAM].set_visible(lambda: ui_state.drawn_road)
+    for param in (DRAWN_CAR_PARAM, SIDE_ROADS_PARAM, REAL_LINES_PARAM):
+      self._toggles[param].set_visible(lambda: ui_state.drawn_road)
+    self._toggles[NEXT_LANES_PARAM].set_visible(lambda: ui_state.drawn_road and ui_state.CP is not None and not ui_state.CP.radarUnavailable)
     self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name))
                          for name, (title, hint) in WORLD_CHOICES.items()}
     for card in self._world_cards.values():

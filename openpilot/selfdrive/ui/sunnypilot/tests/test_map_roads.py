@@ -97,7 +97,7 @@ class TestFollower(OpenpilotTestCase):
 
   def test_along_a_road(self):
     (first,), fix = self.go(2, 0)
-    assert fix == Fix(self.now, first.number, fix.along, True) and abs(fix.along) < 0.5
+    assert fix == Fix(self.now, first.number, fix.along, True, lanes=2) and abs(fix.along) < 0.5
     assert first.after == 0 and len(first.surfaces) == 1 and first.ends is None
     laid, last = [first], fix
     for north in range(3, 560, 3):  # 15 m/s

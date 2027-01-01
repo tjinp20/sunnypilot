@@ -25,6 +25,7 @@ from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
 from openpilot.sunnypilot.selfdrive.ui.home_place import PARAM as HOME_PARAM, Whereabouts, dump_home, load_home
+from openpilot.sunnypilot.selfdrive.ui.lane_lines import LaneLines
 from openpilot.sunnypilot.selfdrive.ui.map_roads import MapRoads
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place
 from openpilot.sunnypilot.selfdrive.ui.rain_watch import RainWatch
@@ -72,7 +73,7 @@ class UIStateSP:
     self.is_sp_release: bool = self.params.get_bool("IsReleaseSpBranch")
     self.sm_services_ext = [
       "modelManagerSP", "selfdriveStateSP", "longitudinalPlanSP", "backupManagerSP",
-      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP"
+      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP", "radarTracks"
     ]
 
     self.sunnylink_state = SunnylinkState()
@@ -108,9 +109,13 @@ class UIStateSP:
     self.state_watch = StateWatch(visited=load_visited(self.params.get(STATES_PARAM)))
     self.drawn_road: bool = False
     self.drawn_road_world: str = ""
+    self.drawn_road_car: bool = True
     self.rain_watch = RainWatch()
     self.side_roads: bool = True
+    self.real_lines: bool = True
+    self.next_lanes: bool = True
     self.map_roads = MapRoads()
+    self.lane_lines = LaneLines()
     self.drive_art: bool = True
     self.drive_shots: bool = True
     self.shot_watch = ShotWatch()
@@ -189,6 +194,7 @@ class UIStateSP:
     self.engine_watch.update(now, car if self.electric_glow else "", moving=self.sm["carState"].vEgo > ON_THE_MOVE)
     self.rain_watch.update(now, car if self.drawn_road else "")
     self.map_roads.run(live and self.drawn_road and self.side_roads)
+    self.lane_lines.run(live and self.drawn_road and self.real_lines)
 
   def _speed_limit(self) -> float:
     resolver = self.sm["longitudinalPlanSP"].speedLimit.resolver
@@ -328,6 +334,7 @@ class UIStateSP:
     self.developer_ui = self.params.get("DevUIInfo")
     self.drawn_road = self.params.get_bool("DrawnRoad")
     self.drawn_road_world = self.params.get("DrawnRoadWorld", return_default=True)
+    self.drawn_road_car = bool(self.params.get("DrawnRoadCar", return_default=True))
     self.drive_art = bool(self.params.get("DriveArt", return_default=True))
     self.drive_recap = bool(self.params.get("DriveRecap", return_default=True))
     self.drive_records = bool(self.params.get("DriveRecords", return_default=True))
@@ -337,10 +344,12 @@ class UIStateSP:
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")
     self.home_welcome = bool(self.params.get("HomeWelcome", return_default=True))
     self.lane_change_light = bool(self.params.get("LaneChangeLight", return_default=True))
+    self.next_lanes = bool(self.params.get("DrawnRoadNextLanes", return_default=True))
     self.night_strip = bool(self.params.get("NightStrip", return_default=True))
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)
     self.rainbow_path = self.params.get_bool("RainbowMode")
+    self.real_lines = bool(self.params.get("DrawnRoadRealLines", return_default=True))
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
     self.season_scenes = bool(self.params.get("SeasonScenes", return_default=True))

@@ -228,10 +228,10 @@ class TestMyCarPage(OpenpilotTestCase):
     page = self.open_page(CRV)
     assert page._drawn_card.value == "off" and not self.params.get("DrawnRoad", return_default=True)  # until someone turns it on
     drawn: Any = object.__new__(my_car.DrawnRoadPage)
-    drawn._last_sync, drawn._toggles = 0.0, {my_car.DRAWN_ROAD_PARAM: FakeToggle(), my_car.SIDE_ROADS_PARAM: FakeToggle()}
+    drawn._last_sync, drawn._toggles = 0.0, {switch.param: FakeToggle() for switch in my_car.DRAWN_SWITCHES}
     drawn._world_cards = {name: FakeToggle() for name in my_car.WORLD_CHOICES}
     drawn._sync()
-    assert not drawn._toggles[my_car.DRAWN_ROAD_PARAM].checked and drawn._toggles[my_car.SIDE_ROADS_PARAM].checked
+    assert {param for param, toggle in drawn._toggles.items() if toggle.checked} == {switch.param for switch in my_car.DRAWN_SWITCHES[1:]}
     assert [name for name, card in drawn._world_cards.items() if card.checked] == ["mountains"]
 
     my_car.set_device_switch(my_car.DRAWN_ROAD_PARAM, True)
@@ -247,22 +247,29 @@ class TestMyCarPage(OpenpilotTestCase):
     page._sync()
     assert page._drawn_card.value == "mountains" and drawn._world_cards["mountains"].checked
 
-    for state in (False, True):
-      my_car.set_device_switch(my_car.SIDE_ROADS_PARAM, state)
-      drawn._sync()
-      assert drawn._toggles[my_car.SIDE_ROADS_PARAM].checked == self.params.get_bool("DrawnRoadSideRoads") == state
-      assert self.params.get_bool("DrawnRoad")
+    for param in ("DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes"):
+      for state in (False, True):
+        my_car.set_device_switch(param, state)
+        drawn._sync()
+        assert drawn._toggles[param].checked == self.params.get_bool(param) == state
+        assert self.params.get_bool("DrawnRoad")
 
-  def test_side_roads_only_show_with_the_drawn_road(self):
+  def test_its_switches_only_show_with_the_drawn_road(self):
     toggles = {switch.param: mock.Mock() for switch in my_car.DRAWN_SWITCHES}
     with mock.patch.object(my_car, "device_toggles", lambda switches: toggles), mock.patch.object(my_car.driving, "TapCard"), \
          mock.patch.object(my_car.NavScroller, "__init__", lambda page: setattr(page, "_scroller", mock.Mock())):
       my_car.DrawnRoadPage()
     toggles[my_car.DRAWN_ROAD_PARAM].set_visible.assert_not_called()
-    (visible,), _ = toggles[my_car.SIDE_ROADS_PARAM].set_visible.call_args
-    for state in (True, False):
-      with mock.patch.object(ui_state, "drawn_road", state):
-        assert visible() == state
+    for param in (my_car.DRAWN_CAR_PARAM, my_car.SIDE_ROADS_PARAM, my_car.REAL_LINES_PARAM):
+      (visible,), _ = toggles[param].set_visible.call_args
+      for state in (True, False):
+        with mock.patch.object(ui_state, "drawn_road", state):
+          assert visible() == state
+    (visible,), _ = toggles[my_car.NEXT_LANES_PARAM].set_visible.call_args
+    for on, params, shown in ((True, None, False), (True, mock.Mock(radarUnavailable=True), False), (True, mock.Mock(radarUnavailable=False), True),
+                                  (False, mock.Mock(radarUnavailable=False), False)):
+      with mock.patch.object(ui_state, "drawn_road", on), mock.patch.object(ui_state, "CP", params):
+        assert visible() == shown
 
   def test_red_light_switch_is_three_settings(self):
     self.open_page(CRV)
@@ -282,7 +289,7 @@ class TestMyCarPage(OpenpilotTestCase):
     assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
                      "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled",
                      "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome", "DriveShots",
-                     "DrawnRoad", "DrawnRoadSideRoads"}
+                     "DrawnRoad", "DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched

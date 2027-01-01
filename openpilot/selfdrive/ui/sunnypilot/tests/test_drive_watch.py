@@ -20,6 +20,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
 from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
+from openpilot.sunnypilot.selfdrive.ui.lane_lines import LaneLines
 from openpilot.sunnypilot.selfdrive.ui.map_roads import MapRoads
 from openpilot.sunnypilot.selfdrive.ui.rain_watch import RainWatch
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign, Why
@@ -47,7 +48,7 @@ class TestDriveWatch(OpenpilotTestCase):
     self.engine = EngineWatch(lambda: None)
     self.patch(mock.patch.object(self.engine, "_read", self.read_engine))
     self.rain = mock.Mock(spec=RainWatch)
-    self.map_roads = mock.Mock(spec=MapRoads)
+    self.map_roads, self.lane_lines = mock.Mock(spec=MapRoads), mock.Mock(spec=LaneLines)
     self.watch = StateWatch(dict, [])
     square = np.array([(-109.05, 37.0), (-109.05, 41.0), (-102.05, 41.0), (-102.05, 37.0)])
     self.watch._loading, self.watch._finder = True, StateFinder({"CO": [square], "WY": [square + (0, 4)]})
@@ -56,6 +57,7 @@ class TestDriveWatch(OpenpilotTestCase):
                         "speed_sign": SpeedSign(), "slowdown": Slowdown(), "state_watch": self.watch, "drive_art": True, "state_lines": True,
                         "_place_time": float("-inf"), "_was_live": False, "parked": False, "engine_watch": self.engine, "electric_glow": True,
                         "rain_watch": self.rain, "drawn_road": True, "side_roads": True, "map_roads": self.map_roads,
+                        "real_lines": True, "lane_lines": self.lane_lines,
                         "home_welcome": True, "whereabouts": Whereabouts()}.items():
       self.patch(mock.patch.object(ui_state, name, value))
     self.patch(mock.patch.object(ui_state_sp, "time", SimpleNamespace(monotonic=lambda: self.now)))
@@ -171,15 +173,15 @@ class TestDriveWatch(OpenpilotTestCase):
       self.run_for(1)
     assert self.rain.update.call_args.args[1] == ""
 
-  def test_the_map_is_only_followed_for_the_side_roads(self):
-    def on() -> bool:
+  def test_the_helpers_only_run_for_what_is_on(self):
+    def on() -> tuple[bool, bool]:
       self.run_for(0.2)
-      return self.map_roads.run.call_args.args[0]
-    assert on()
-    for name in ("drawn_road", "side_roads", "started"):
+      return self.map_roads.run.call_args.args[0], self.lane_lines.run.call_args.args[0]
+    assert on() == (True, True)
+    for name, without in (("drawn_road", (False, False)), ("side_roads", (False, True)), ("real_lines", (True, False)), ("started", (False, False))):
       with mock.patch.object(ui_state, name, False):
-        assert not on()
-      assert on()
+        assert on() == without
+      assert on() == (True, True)
 
   def test_electric_miles_of_the_hybrid(self):
     self.messages["carParams"].carFingerprint = "HONDA_CRV_6G"
