@@ -20,6 +20,7 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
+from openpilot.sunnypilot.selfdrive.ui.camera_cars import CARS as CAMERA_CARS, CameraCars
 from openpilot.sunnypilot.selfdrive.ui.drive_shot import ShotWatch
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
@@ -116,6 +117,7 @@ class UIStateSP:
     self.next_lanes: bool = True
     self.map_roads = MapRoads()
     self.lane_lines = LaneLines()
+    self.camera_cars = CameraCars()
     self.drive_art: bool = True
     self.drive_shots: bool = True
     self.shot_watch = ShotWatch()
@@ -195,6 +197,12 @@ class UIStateSP:
     self.rain_watch.update(now, car if self.drawn_road else "")
     self.map_roads.run(live and self.drawn_road and self.side_roads)
     self.lane_lines.run(live and self.drawn_road and self.real_lines)
+    self.camera_cars.run(car in CAMERA_CARS and self.drawn_road and self.next_lanes)
+
+  @property
+  def sees_next_lanes(self) -> bool:
+    """Whether this car tells about the cars in the lanes next to yours."""
+    return self.CP is not None and (not self.CP.radarUnavailable or self.CP.carFingerprint in CAMERA_CARS)
 
   def _speed_limit(self) -> float:
     resolver = self.sm["longitudinalPlanSP"].speedLimit.resolver

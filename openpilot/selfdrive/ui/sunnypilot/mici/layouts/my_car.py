@@ -234,9 +234,9 @@ DRAWN_SWITCHES = (
                tr_noop("Shows which lane lines are solid and which have gaps, yellow lines, and the shoulder past the last line. It takes a " +
                        "few seconds of driving to tell. Where the paint is worn or covered, a line has gaps, as without this. A place to park looks " +
                        "like a shoulder. It is only a picture: the car does not steer or brake by it.")),
-  DeviceSwitch(NEXT_LANES_PARAM, tr_noop("next lanes"), tr_noop("cars your radar sees"),
-               tr_noop("Also shows moving cars ahead in the lanes next to yours, as this car's radar follows them. It can miss one or draw it a little " +
-                       "off, and it does not see beside or behind you. Always look for yourself before you change lanes.")),
+  DeviceSwitch(NEXT_LANES_PARAM, tr_noop("next lanes"), tr_noop("cars ahead in them"),
+               tr_noop("Also shows moving cars ahead in the lanes next to yours, as this car's own radar or camera follows them. It can miss one or " +
+                       "draw it a little off, and it does not see beside or behind you. Always look for yourself before you change lanes.")),
 )
 DRAWN_TITLE, DRAWN_OFF = tr_noop("drawn road"), tr_noop("off")
 # what it goes through: all of road_worlds.WORLDS, with a title and a hint
@@ -371,7 +371,7 @@ class DrawnRoadPage(SwitchPage):
     super().__init__(DRAWN_SWITCHES)
     for param in (DRAWN_CAR_PARAM, SIDE_ROADS_PARAM, REAL_LINES_PARAM):
       self._toggles[param].set_visible(lambda: ui_state.drawn_road)
-    self._toggles[NEXT_LANES_PARAM].set_visible(lambda: ui_state.drawn_road and ui_state.CP is not None and not ui_state.CP.radarUnavailable)
+    self._toggles[NEXT_LANES_PARAM].set_visible(lambda: ui_state.drawn_road and ui_state.sees_next_lanes)
     self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name))
                          for name, (title, hint) in WORLD_CHOICES.items()}
     for card in self._world_cards.values():

@@ -267,7 +267,8 @@ class TestMyCarPage(OpenpilotTestCase):
           assert visible() == state
     (visible,), _ = toggles[my_car.NEXT_LANES_PARAM].set_visible.call_args
     for on, params, shown in ((True, None, False), (True, mock.Mock(radarUnavailable=True), False), (True, mock.Mock(radarUnavailable=False), True),
-                                  (False, mock.Mock(radarUnavailable=False), False)):
+                                  (False, mock.Mock(radarUnavailable=False), False), (True, mock.Mock(radarUnavailable=True, carFingerprint=CRV), True),
+                                  (False, mock.Mock(radarUnavailable=True, carFingerprint=CRV), False)):
       with mock.patch.object(ui_state, "drawn_road", on), mock.patch.object(ui_state, "CP", params):
         assert visible() == shown
 

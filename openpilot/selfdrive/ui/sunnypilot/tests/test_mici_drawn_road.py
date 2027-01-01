@@ -105,6 +105,7 @@ class DrawnRoadCase(OpenpilotTestCase):
                drawn_road=True, drawn_road_world="mountains", drawn_road_car=True, rainbow_path=False, has_longitudinal_control=False,
                map_roads=SimpleNamespace(shapes=None, fix=None, knows=None, tell=lambda half: True),
                next_lanes=True, real_lines=True, lane_lines=SimpleNamespace(paint=None, free=False, ask=mock.Mock(return_value=True)),
+               camera_cars=SimpleNamespace(on=False, take=lambda: None),
                active_bundle=None, received_since_started=lambda service: service in self.received)
     self.patch(drawn_road, rl=self.drawing, draw_polygon=self.drawing.polygon, detected_car=lambda: self.car, screen_scale=lambda: 1)
     self.patch(status, rl=self.drawing)
@@ -551,6 +552,31 @@ class TestNextLanes(DrawnRoadCase):
     assert not self.drawn(road)
     ui_state.next_lanes, self.sm.valid["radarTracks"] = True, False
     self.frames(road, 90)
+    assert not self.drawn(road)
+
+  def test_from_the_camera_in_a_car_whose_radar_does_not_tell(self):
+    road, said = DrawnRoad(), [(25.0, -LANE, 0.0), (60.0, LANE, 1.0)]  # to the left is positive, as for a radar
+    assert self.painted(road)
+    self.radar((40.0, LANE, 0.0))  # this one does not count then
+    self.patch(ui_state, camera_cars=SimpleNamespace(on=True, take=lambda: said if said is not None and self.sm.frame % 4 == 0 else None))
+    self.frames(road, 120)
+    cars, middle = self.drawn(road), SCREEN.x + SCREEN.width / 2
+    assert len(cars) == 2 and cars[0][0] < middle - 5 and cars[1][0] > middle + 20
+    self.frames(road, 120)
+    assert len(self.drawn(road)) == 2
+    said = None  # it stopped
+    self.frames(road, 30)
+    assert len(self.drawn(road)) == 2
+    self.frames(road, 90)
+    assert not self.drawn(road) and not road._next_lanes.cars
+
+  def test_when_the_radar_goes_silent(self):
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.radar((25.0, LANE, 0.0))
+    self.frames(road, 90)
+    self.sm.updated["radarTracks"] = False
+    self.frames(road, 120)
     assert not self.drawn(road)
 
   def test_it_starts_over_after_a_break(self):

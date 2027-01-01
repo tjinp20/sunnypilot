@@ -7,9 +7,9 @@ See the LICENSE.md file in the root directory for more details.
 A drawn road in place of the camera picture, with your own car on it, seen from behind, or with just the path it takes.
 
 It takes the place of the camera picture and of what the ModelRenderer draws on it, and reads the same messages: lane lines, road
-edges and the path from the driving model, up to two cars ahead, your speed, brakes and turn signals. In a car with a radar that tells
-what it follows there are also the cars ahead in the next lanes, see next_lanes.py. The driving screen brings the camera picture back for
-every alert except the lane change prompt, and whenever this has nothing to go by.
+edges and the path from the driving model, up to two cars ahead, your speed, brakes and turn signals. In a car whose radar or camera
+tells what it follows there are also the cars ahead in the next lanes, see next_lanes.py and camera_cars.py. The driving screen brings the
+camera picture back for every alert except the lane change prompt, and whenever this has nothing to go by.
 
 What it cannot show: anything beside or behind you. The model only says where a line is. Which one has gaps and where there is a shoulder
 comes from the camera picture, see real_lines.py, and where the gaps are just shows how fast you go. What stands beside the road and along
@@ -36,7 +36,7 @@ from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.sunnypilot.selfdrive.ui import road_worlds
 from openpilot.sunnypilot.selfdrive.ui.car_pictures import (BELOW, CAR_PICTURES, CLEAR, LENS, PLATE, RED, RED_TOP, RUBBER, SHADE, SHINE, TALL, TRIM,
                                                             TRIM_TOP, WIDE, BLACK, GLASS, CarPicture, Pen, paint)
-from openpilot.sunnypilot.selfdrive.ui.next_lanes import NextLanes, Road
+from openpilot.sunnypilot.selfdrive.ui.next_lanes import NextLanes, Point, Road
 from openpilot.sunnypilot.selfdrive.ui.road_worlds import HIGH, LIGHTS_HIGH, ROUND, SHUFFLE, SPRITE_HEIGHTS, WORLDS, Light, Row, Thing, World
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
@@ -61,6 +61,7 @@ DASH, EVERY, DASHES = 3.05, 12.2, 13  # m: ten feet of paint, thirty of gap
 LINE_HALF, EDGE_HALF, EDGE_IN = 0.09, 0.13, 0.35  # m
 FAINTEST = 0.15  # a line the model is less sure of than this is not drawn
 PATH_HALF, RIM_HALF = 0.9, 0.06
+SILENT = 0.3  # seconds without a word about the cars in the next lanes, after which nobody sees them any more
 OTHERS = 1.45  # the cars ahead are drawn a little larger than life, or they would be specks on this screen
 CYCLE = 64  # after this many things beside the road they repeat
 
@@ -286,7 +287,7 @@ class DrawnRoad(ModelRenderer):
     self._next_lanes = NextLanes()
     self._next_cars: dict[int, OtherCar] = {}  # the same ones on the screen, by their number
     self._next_places: dict[int, tuple[float, float]] = {}  # m ahead and to the right, where those are going
-    self._radar_at = 0.0
+    self._seen_at = 0.0  # when the radar or the camera last told about them
     self._side_points, self._side_x = np.empty((0, 2), np.float32), np.empty(0)  # everything about them on the screen, and how far ahead it is
     self._side_shown: list[int] = []  # the ones in view
     self._dark = self._night = 0.0
@@ -822,17 +823,29 @@ class DrawnRoad(ModelRenderer):
     self._next_lanes.forget()
     self._next_cars, self._next_places = {}, {}
 
+  def _seen_ahead(self, sm) -> list[Point] | None:
+    """What the radar follows, or the camera in a car whose radar does not tell. None when there is nothing new."""
+    if ui_state.camera_cars.on:
+      seen = ui_state.camera_cars.take()
+    elif sm.updated["radarTracks"]:
+      seen = [(p.dRel, p.yRel, p.vRel) for p in sm["radarTracks"].points] if sm.valid["radarTracks"] else []
+    else:
+      return None
+    return None if seen is None else [(ahead + RADAR_TO_CAMERA, self._camera_offset - left, speed) for ahead, left, speed in seen]
+
   def _update_next_lanes(self, sm, radar, dt: float) -> None:
     if not ui_state.next_lanes:
       if self._next_cars:
         self._forget_next_lanes()
       return
-    if sm.updated["radarTracks"]:
-      since, self._radar_at = self._last - self._radar_at, self._last
-      points = [(p.dRel + RADAR_TO_CAMERA, self._camera_offset - p.yRel, p.vRel) for p in sm["radarTracks"].points] if sm.valid["radarTracks"] else []
+    points = self._seen_ahead(sm)
+    if points is None and self._last - self._seen_at > SILENT:
+      points = []  # it does not see them any more
+    if points is not None:
+      since, self._seen_at = self._last - self._seen_at, self._last
       leads = [(lead.dRel + RADAR_TO_CAMERA, self._camera_offset - lead.yRel) for lead in (radar.leadOne, radar.leadTwo) if lead.present] if radar else []
       self._next_lanes.update(points, leads, float(sm["carState"].vEgo), min(0.3, since), Road(AHEAD, self._lane, *self._edges))
-    if sm.updated["radarTracks"] or sm.updated["modelV2"]:
+    if points is not None or sm.updated["modelV2"]:
       cars = self._next_lanes.cars
       middle = np.interp([car.ahead for car in cars], AHEAD, self._lane).tolist() if cars else []
       self._next_places = {car.number: (car.ahead - RADAR_TO_CAMERA, place + car.off) for car, place in zip(cars, middle, strict=True)}

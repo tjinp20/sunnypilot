@@ -4,11 +4,12 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-The cars ahead in the lanes next to yours, from what the car's radar follows.
+The cars ahead in the lanes next to yours, from what the car's radar or camera follows.
 
 A radar tells about everything that reflects: two or three points for one car, more for a truck, and each post of a guardrail. Here the points
-that move with the traffic and are on the road become cars, one each, that do not flicker. It is only for the picture. Your own lane is left
-to the cars that openpilot follows itself, and nothing here tells it anything.
+that move with the traffic and are on the road become cars, one each, that do not flicker. A camera tells about cars only, one point each, see
+camera_cars.py, and the same goes for those. It is only for the picture. Your own lane is left to the cars that openpilot follows itself, and
+nothing here tells it anything.
 """
 import itertools
 import math
@@ -76,7 +77,7 @@ class NextLanes:
     self._all, self._road = [], None
 
   def update(self, points: list[Point], leads: list[tuple[float, float]], v: float, dt: float, road: Road) -> None:
-    """For every word from the radar. A point is how far ahead of the comma it is, how far to the right, and how much faster than you. A lead is
+    """For every word from the radar or the camera. A point is how far ahead of the comma it is, how far to the right, and how much faster than you. A lead is
     the first two of these. Plain lists, since for so few points they are faster than arrays."""
     self._same_places(road)
     points = [point for point in points if math.isfinite(sum(point))]
