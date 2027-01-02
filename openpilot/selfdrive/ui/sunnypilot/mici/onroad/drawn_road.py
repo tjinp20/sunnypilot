@@ -8,7 +8,8 @@ A drawn road in place of the camera picture, with your own car on it, seen from 
 
 It takes the place of the camera picture and of what the ModelRenderer draws on it, and reads the same messages: lane lines, road
 edges and the path from the driving model, up to two cars ahead, your speed, brakes and turn signals. In a car whose radar or camera
-tells what it follows there are also the cars ahead in the next lanes, see next_lanes.py and camera_cars.py. The driving screen brings the
+tells what it follows there are also the cars ahead in the next lanes, see next_lanes.py and camera_cars.py. By day the other cars have their
+own colors and the sky has as many clouds as the real one, both as the camera sees them, see road_asks.py. The driving screen brings the
 camera picture back for every alert except the lane change prompt, and whenever this has nothing to go by.
 
 What it cannot show: anything beside or behind you. The model only says where a line is. Which one has gaps and where there is a shoulder
@@ -30,14 +31,16 @@ from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import LANE_EDGES, LANE_LINE_COLORS, LANE_LINE_PROB, ModelRenderer, _faded
 from openpilot.selfdrive.ui.onroad.model_renderer import MAX_DRAW_DISTANCE, STOCK_PATH_GRADIENT
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.real_lines import RealLines
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.road_asks import Place, RoadAsks
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.side_roads import SideRoads
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.status_strip import detected_car
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
 from openpilot.sunnypilot.selfdrive.ui import road_worlds
-from openpilot.sunnypilot.selfdrive.ui.car_pictures import (BELOW, CAR_PICTURES, CLEAR, LENS, PLATE, RED, RED_TOP, RUBBER, SHADE, SHINE, TALL, TRIM,
-                                                            TRIM_TOP, WIDE, BLACK, GLASS, CarPicture, Pen, paint)
+from openpilot.sunnypilot.selfdrive.ui.car_pictures import BELOW, CAR_PICTURES, RED, TALL, WIDE, CarPicture, paint
 from openpilot.sunnypilot.selfdrive.ui.next_lanes import NextLanes, Point, Road
-from openpilot.sunnypilot.selfdrive.ui.road_worlds import HIGH, LIGHTS_HIGH, ROUND, SHUFFLE, SPRITE_HEIGHTS, WORLDS, Light, Row, Thing, World
+from openpilot.sunnypilot.selfdrive.ui.other_cars import BODIES, OTHER, OTHER_SCALES, in_color
+from openpilot.sunnypilot.selfdrive.ui.road_worlds import (CLOUDS_HIGH, HIGH, LIGHTS_HIGH, ROUND, SHUFFLE, SPRITE_HEIGHTS, WORLDS, Light, Row, Thing,
+                                                           World)
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 from openpilot.system.ui.sunnypilot.widgets.painted_pictures import PaintedPictures, screen_scale
@@ -83,7 +86,8 @@ MIRRORED = 1.15  # m of a car that the wet road shows
 WET_FROM = int(AHEAD.searchsorted(-2.0))  # the sky in the road begins here, next to your car, and grows stronger from there
 WET_UNTIL = (HORIZON + UP * FOCAL / (AHEAD[WET_FROM] - EYE)) / 240  # as a share of the screen from its top
 LIGHT_STEP = 0.02  # the light changes slowly, and mixing its colors takes a while
-SUN_STEP, RAIN_STEP = 0.15, 0.05  # degrees, and the same for the rain
+SUN_STEP, RAIN_STEP, CLOUD_STEP = 0.15, 0.05, 0.02  # degrees, and the same for the rain and the clouds
+REPAINT = 0.6  # seconds for another car to get its color
 QUAD = np.array([[-1, -1], [-1, 1], [1, 1], [-1, -1], [1, 1], [1, -1]], np.float32)  # as two triangles
 FULL = np.array([1.0, 1.0], np.float32)
 SEEN_PARAM = "DrawnRoadSeen"
@@ -96,35 +100,6 @@ DASH_AT = np.arange(DASHES) * EVERY - EVERY / 2
 DASH_ENDS = np.arange(DASHES)[:, None] + np.array([0, 0, 1, 1, 0, 1]) * DASHES  # the two triangles of each one
 DASH_SIDES = np.array([-1, 1, 1, 1, -1, -1])
 EDGE_AT = np.concatenate([np.linspace(AHEAD[0], 30, 12), np.geomspace(30, 175, 14)[1:], AHEAD[-2:]])  # m, for edge lines with gaps
-
-
-def paint_other(p: Pen) -> None:
-  """Any other car: nobody knows what is ahead of you, only that something is."""
-  p.shape([(0.62, 0.32), (0.62, 0.03), (0.65, 0.0), (0.86, 0.0), (0.885, 0.04), (0.90, 0.34)], RUBBER, 0.015, both=False, shade=BLACK)
-  p.shape([(0.0, 0.26), (0.52, 0.26), (0.46, 0.15), (0.0, 0.15)], BLACK, 0.02)
-  p.shape([(0.64, 1.08), (0.64, 1.16), (0.78, 1.165), (0.83, 1.14), (0.835, 1.095), (0.81, 1.07)], TRIM, 0.012, both=False, shade=TRIM_TOP)
-  p.shape([(0.0, 1.50), (0.28, 1.494), (0.45, 1.470), (0.54, 1.420), (0.63, 1.320), (0.72, 1.160), (0.79, 1.040), (0.85, 0.960), (0.89, 0.820),
-           (0.915, 0.660), (0.910, 0.480), (0.89, 0.24), (0.74, 0.20), (0.0, 0.20)], (98, 105, 120), 0.014, shade=(172, 179, 192))
-  p.light(0.96, 0.56, 0.36, 0.60, (52, 57, 70), 0.55)
-  p.light(0.0, 1.045, 0.74, 0.050, SHINE, 0.45)
-  p.light(0.0, 0.560, 0.80, 0.060, SHADE, 0.45)
-  p.light(0.0, 0.500, 0.80, 0.045, SHINE, 0.35)
-  p.line([(0.66, 0.80), (0.63, 0.66), (0.56, 0.585), (0.0, 0.575)], (62, 67, 80), 0.012, 0.8)
-  p.shape([(0.0, 0.40), (0.66, 0.40), (0.75, 0.33), (0.79, 0.20), (0.0, 0.20)], TRIM, 0.012, shade=TRIM_TOP)
-  p.shape([(0.0, 1.405), (0.46, 1.395), (0.525, 1.350), (0.61, 1.225), (0.675, 1.105), (0.0, 1.090)], BLACK, 0.012)
-  p.shape([(0.0, 1.375), (0.43, 1.366), (0.475, 1.330), (0.555, 1.160), (0.52, 1.125), (0.0, 1.115)], GLASS, 0.020, shade=(96, 110, 130))
-  p.shape([(0.54, 0.975), (0.82, 0.985), (0.875, 0.845), (0.84, 0.790), (0.54, 0.800)], LENS, 0.010, both=False)
-  p.shape([(0.555, 0.862), (0.70, 0.862), (0.70, 0.815), (0.555, 0.815)], CLEAR, 0.006, both=False)
-  p.shape([(0.0, 0.800), (0.155, 0.800), (0.155, 0.650), (0.0, 0.650)], PLATE, 0.008)
-
-
-def light_other(p: Pen) -> None:
-  p.shape([(0.552, 0.960), (0.812, 0.972), (0.862, 0.846), (0.836, 0.804), (0.716, 0.806), (0.716, 0.876), (0.552, 0.876)], RED, 0.008, both=False,
-          shade=RED_TOP)
-
-
-OTHER = CarPicture(paint_other, light_other, (0.72, 0.89))
-OTHER_SCALES = (9, 18, 34)  # px per meter
 
 
 def rising(low: float, high: float, colors: list, stops: list[float]) -> Gradient:
@@ -166,6 +141,9 @@ def things_of(world: World) -> list[Thing]:
   return list({id(thing): thing for row in world.rows for thing in (*row.left, *row.right)}.values())
 
 
+GRAY_SKY = "gray sky"  # the name of its picture
+
+
 def paint_all(world: World, car: CarPicture, scale: int) -> dict[str, np.ndarray]:
   """Every picture it takes, by name."""
   pictures = {"backdrop": road_worlds.paint_backdrop(world, scale), "glow": spot(GLOW, scale, True), "disc": spot(SUN, scale, False)}
@@ -175,10 +153,14 @@ def paint_all(world: World, car: CarPicture, scale: int) -> dict[str, np.ndarray
     pictures |= {f"lights {i}": pixels for i, pixels in enumerate(road_worlds.northern_lights(scale))}
   if world.earth:
     pictures["earth"] = road_worlds.paint_earth(scale)
+  if world.by_day:
+    pictures |= dict(zip(("clouds", GRAY_SKY), road_worlds.paint_clouds(scale), strict=True))
   for name, picture, sizes in (("car", car, (round(FOCAL / BACK),)), ("other", OTHER, OTHER_SCALES)):
     for size in sizes:
       painted, _ = paint(picture, size * scale)
       pictures |= {f"{name} {size}": painted.body, f"{name} {size} lights": painted.lights}
+  for name, body in BODIES.items():
+    pictures |= {f"{name} {size}": paint(in_color(body), size * scale)[0].body for size in OTHER_SCALES}
   return pictures
 
 
@@ -212,15 +194,27 @@ class OtherCar:
   def __init__(self):
     self.ahead, self.side, self.there = Follow(0.12), Follow(0.15), 0.0
     self.speed = 0.0  # m/s faster than you
+    self.paint: str | None = None  # its color, None until that is known
+    self.before: str | None = None  # and the one it had
+    self.painted = 1.0  # how much of it has the new one
+    self._new = True
+
+  def repaint(self, name: str | None) -> None:
+    """A car that was known before it took this place has its color from the start."""
+    if name is not None and name != self.paint:
+      self.before, self.paint, self.painted = self.paint, name, float(self._new)
+    self._new = False
 
   def update(self, place: tuple[float, float] | None, dt: float) -> None:
     """place is how far ahead it is and how far to the right, in meters."""
     if place is not None:
       if self.there < 0.02 or abs(place[1] - (self.side.x or 0.0)) > 2.5 or abs(place[0] - (self.ahead.x or 0.0)) > 15:
         self.ahead.x = self.side.x = None  # another car, so it does not slide over
+        self.paint, self.painted, self._new = None, 1.0, True
       self.ahead.update(place[0], dt)
       self.side.update(place[1], dt)
     self.there = clamp01(self.there + (dt if place is not None else -dt) / 0.35)
+    self.painted = min(1.0, self.painted + dt / REPAINT)
 
 
 class Side:
@@ -265,6 +259,8 @@ class DrawnRoad(ModelRenderer):
     self._pictures: PaintedPictures | None = None
     self._names: list[str] = []  # of the pictures, in the same order
     self._textures: dict[str, rl.Texture] = {}  # empty until they are painted
+    self._kept: dict[str, np.ndarray] = {}  # the gray sky as it was painted
+    self._gray_in: RGB | None = None  # the light the gray sky's own picture is in by now, if it is in any
     self._world, self._car = WORLDS[road_worlds.DEFAULT_WORLD], OTHER
     self._rows: list[tuple[Row, tuple[Side, Side]]] = []
 
@@ -274,7 +270,7 @@ class DrawnRoad(ModelRenderer):
     self._bits = np.random.default_rng(6).random((max(2 * FLAKES, LEAVES, GLINTS, DROPS), 4))  # snow, leaves, rain, sunlight on the water
 
     self._others = [OtherCar(), OtherCar()]
-    self._eye_side, self._push, self._brake, self._rain = Follow(0.55), Follow(0.45), Follow(0.08), Follow(2.5)
+    self._eye_side, self._push, self._brake, self._rain, self._clouds = Follow(0.55), Follow(0.45), Follow(0.08), Follow(2.5), Follow(6.0)
     self._x0 = 0.0  # the middle of the picture, in px
     self._travel = self._heading = 0.0
     self._last = float("-inf")
@@ -283,7 +279,7 @@ class DrawnRoad(ModelRenderer):
     self._way = self._lane = np.zeros_like(AHEAD)
     self._path_colors: Gradient | None = None
     self._side_roads = SideRoads()
-    self._real = RealLines(AHEAD)
+    self._real, self._asks = RealLines(AHEAD), RoadAsks()
     self._next_lanes = NextLanes()
     self._next_cars: dict[int, OtherCar] = {}  # the same ones on the screen, by their number
     self._next_places: dict[int, tuple[float, float]] = {}  # m ahead and to the right, where those are going
@@ -345,12 +341,14 @@ class DrawnRoad(ModelRenderer):
     if self._pictures is not None:
       self._pictures.clear()
     names: list[str] = []  # its own, since the last ones may still be on their way
+    kept: dict[str, np.ndarray] = {}
 
     def work(scale: int) -> list[np.ndarray]:
       painted = paint_all(world, car, scale)
       names.extend(painted)
+      kept.update({name: pixels for name, pixels in painted.items() if name == GRAY_SKY})
       return list(painted.values())
-    self._pictures, self._names, self._textures = PaintedPictures(work), names, {}
+    self._pictures, self._names, self._textures, self._kept, self._gray_in = PaintedPictures(work), names, {}, kept, None
 
   def _render(self, rect: rl.Rectangle):
     try:
@@ -408,10 +406,11 @@ class DrawnRoad(ModelRenderer):
     since, self._last = now - self._last, now
     dt = min(0.1, max(0.0, since))
     if since > 0.5:  # it was not on the screen, so nothing slides over from where it was
-      self._eye_side.x = self._push.x = self._brake.x = self._rain.x = None
+      self._eye_side.x = self._push.x = self._brake.x = self._rain.x = self._clouds.x = None
       self._others, self._edges = [OtherCar(), OtherCar()], []
       self._side_roads.hide()
       self._real.hide()
+      self._asks.hide()
       self._forget_next_lanes()
 
     if self._counter % 180 == 0:
@@ -423,8 +422,6 @@ class DrawnRoad(ModelRenderer):
     v = car_state.vEgo
     if model_updated or not self._edges:
       self._read_model(model)
-      if ui_state.real_lines:
-        self._real.ask(now, model, [line.raw_points for line in self._lane_lines], self._lane_line_probs, self._travel, v)
     self._real.ease(dt)
     self._eye_side.update(float(np.interp(REAR, AHEAD, self._lane)), dt)  # it stays over the lane, so your car moves in it
     self._travel += v * dt
@@ -440,7 +437,9 @@ class DrawnRoad(ModelRenderer):
     self._side_roads.update(v, dt, float(np.mean((self._edges[1] - self._edges[0])[here:ahead])) / 2)
     self._place_side_roads()
     rain = self._rain.update(ui_state.rain_watch.amount * self._world.air, dt)
-    self._mix_colors(Light(ui_state.darkness, ui_state.sun, ui_state.sun_climbing, round(rain / RAIN_STEP) * RAIN_STEP))
+    clouds = self._clouds.update(self._real_clouds(), dt)
+    self._mix_colors(Light(ui_state.darkness, ui_state.sun, ui_state.sun_climbing, round(rain / RAIN_STEP) * RAIN_STEP,
+                           round(clouds / CLOUD_STEP) * CLOUD_STEP))
 
     self._draw_sky(rect, now)
     self._draw_ground(rect, now)
@@ -450,6 +449,8 @@ class DrawnRoad(ModelRenderer):
     if self._dark > 0.05:
       self._draw_beams()
     self._update_others(sm, dt)
+    if model_updated:
+      self._color_cars(now, model, v)
     if self._visible > 0.01:
       self._draw_way(model, model_updated)
       self.blendful.update(self, 0, MAX_DRAW_DISTANCE)
@@ -483,7 +484,7 @@ class DrawnRoad(ModelRenderer):
 
   def _same_light(self, light: Light) -> bool:
     old, darkness = self._light, light.darkness
-    if old is None or (old.sun is None) != (light.sun is None) or old.climbing != light.climbing or old.rain != light.rain:
+    if old is None or (old.sun is None) != (light.sun is None) or old.climbing != light.climbing or (old.rain, old.clouds) != (light.rain, light.clouds):
       return False
     if old.sun is not None and light.sun is not None and abs(old.sun - light.sun) >= SUN_STEP and min(abs(old.sun), abs(light.sun)) < 10:
       return False
@@ -499,11 +500,13 @@ class DrawnRoad(ModelRenderer):
     if self._wet > 0:
       self._pour(self._wet)
     backdrop, things = road_worlds.light_on(self._world, light)
+    single, sheet = road_worlds.light_on_clouds(look)
     self._tint = {
       "top": color(mix(look.top, look.low, 0.15)), "low": color(look.low), "backdrop": color(backdrop),
       "ground": color(look.ground), "ground near": color(mix(look.ground, NIGHT_GROUND, 0.15 + 0.4 * clamp01(1.4 - look.height / 2))),
       "shoulder": color(mix(look.road, look.ground, 0.35)), "road": color(look.road), "edge": color(look.edge, 0.8),
-      "sun glow": color(look.glow, 0.8 * look.shine), "sun": color(look.sun, 1 - 2 * light.rain),
+      "sun glow": color(look.glow, 0.8 * look.shine), "sun": color(look.sun, 1 - 2 * max(light.rain, light.overcast)),
+      "clouds": color(single, smooth((light.clouds - 0.05) / 0.25) * (1 - smooth((light.clouds - 0.6) / 0.35))), GRAY_SKY: color(sheet, light.overcast),
       "moon glow": color(MOONLIGHT, 0.25 * smooth((look.stars - 0.6) / 0.3)), "moon": color(MOON, smooth((look.stars - 0.6) / 0.3)),
       "car": color(road_worlds.in_light(self._world, light, mix(WHITE, CAR_IN_THE_DARK, self._dark))),
       **{name: color(self._shade(tint)) for name, tint in (("sand", SAND), ("foam", FOAM), ("sea", SEA))},
@@ -516,6 +519,11 @@ class DrawnRoad(ModelRenderer):
                   for strength in (0.24, 0.20, 0.16)]
     shine = mix(mix(look.low, WHITE, 0.15), WET_AT_NIGHT, 0.45 * self._dark)
     self._sheen = rising(WET_UNTIL, HORIZON / gui_app.height, [color(shine, 0), color(shine, 0.6 * self._wet)], [0.0, 1.0])
+
+  def _real_clouds(self) -> float:
+    """How much of the sky the clouds cover. In the dark nobody sees them."""
+    seen = ui_state.road_camera.clouds if ui_state.real_sky and self._world.by_day else None
+    return seen * (1 - clamp01((ui_state.darkness - 0.5) / 0.4)) if seen is not None else 0.0
 
   def _shade(self, tint: RGB) -> RGB:
     dark = road_worlds.IN_THE_DARK
@@ -545,7 +553,23 @@ class DrawnRoad(ModelRenderer):
       for i, (drift, pulse) in enumerate(((5.0, 0.5), (-7.0, 0.37))):
         strength = 0.78 + 0.22 * math.sin(now * pulse + 2 * i)
         self._draw_around(rect, f"lights {i}", swing * 0.8 + now * drift, rect.y + 2 - 6 * i, LIGHTS_HIGH, color(WHITE, strength))
+    for name, drift in ((GRAY_SKY, 1.2), ("clouds", 0.8)):  # px a second
+      if world.by_day and tint[name].a > 0:
+        light = self._light_up_the_gray(tint[name]) if name == GRAY_SKY else tint[name]
+        self._draw_around(rect, name, swing + now * drift, horizon - CLOUDS_HIGH + 1, CLOUDS_HIGH, light)
     self._draw_around(rect, "backdrop", swing, horizon - HIGH + 1, HIGH, tint["backdrop"])
+
+  def _light_up_the_gray(self, tint: rl.Color) -> rl.Color:
+    """What to tint it with. A sky that is all gray stays that way for long, and a picture that needs no tint is drawn several times as fast.
+    So then the picture itself gets the light."""
+    rgb: RGB | None = (tint.r, tint.g, tint.b) if tint.a == 255 else None
+    if rgb != self._gray_in:
+      pixels = self._kept[GRAY_SKY]
+      if rgb is not None:
+        pixels = (pixels * np.array((*rgb, 255), np.uint16) // 255).astype(np.uint8)
+      rl.update_texture(self._textures[GRAY_SKY], pixels)
+      self._gray_in = rgb
+    return tint if rgb is None else rl.WHITE
 
   def _draw_spot(self, name: str, x: float, y: float, radius: float, tint: rl.Color, until: float = math.inf) -> None:
     """Nothing of it below until, where something else is drawn over it anyway."""
@@ -819,6 +843,16 @@ class DrawnRoad(ModelRenderer):
     self._available = sm["selfdriveState"].enabled or sm["selfdriveState"].engageable or sm["carState"].brakePressed
     self.has_lead = bool(ui_state.has_longitudinal_control and self._available and (leads[0] is not None or leads[1] is not None))
 
+  def _color_cars(self, now: float, model, v: float) -> None:
+    """Everywhere else it is where a car is on the screen, here it is where the camera sees it."""
+    places: list[Place] = [(lead.dRel + RADAR_TO_CAMERA, -lead.yRel, lead.vRel) for lead in self._leads if lead is not None]
+    places += [(ahead + RADAR_TO_CAMERA, side - self._camera_offset, self._next_cars[number].speed)
+               for number, (ahead, side) in self._next_places.items() if number in self._next_cars]
+    self._asks.ask(now, model, [line.raw_points for line in self._lane_lines], self._lane_line_probs, self._travel, v, places)
+    for car in (*self._others, *self._next_cars.values()):
+      if car.ahead.x is not None and car.side.x is not None and car.there > 0:
+        car.repaint(self._asks.paint_at(now, car.ahead.x + RADAR_TO_CAMERA, car.side.x - self._camera_offset))
+
   def _forget_next_lanes(self) -> None:
     self._next_lanes.forget()
     self._next_cars, self._next_places = {}, {}
@@ -884,11 +918,13 @@ class DrawnRoad(ModelRenderer):
                for i, side in zip((1, 2), LANE_EDGES, strict=True)]
       draw_polygon(self._rect, self._bar(x, *sides), color(WHITE, stop.fade_filter.x))
 
-  def _draw_sprite(self, name: str, x: float, y: float, meter: float, alpha: float, lamps: float) -> None:
+  def _draw_sprite(self, bodies: list[tuple[str, float]], lights: str, x: float, y: float, meter: float, alpha: float, lamps: float) -> None:
+    """bodies are its paint, or two of them while it changes, each with how strong it is."""
     place = x - WIDE * meter / 2, y - (TALL - BELOW) * meter, WIDE * meter, TALL * meter
     tint = self._tint["car"]
-    draw_texture(self._textures[name], *place, rl.Color(tint.r, tint.g, tint.b, int(255 * alpha)))
-    draw_texture(self._textures[f"{name} lights"], *place, color((255 * lamps, 255 * lamps, 255 * lamps), alpha))
+    for name, strength in bodies:
+      draw_texture(self._textures[name], *place, rl.Color(tint.r, tint.g, tint.b, int(255 * alpha * strength)))
+    draw_texture(self._textures[lights], *place, color((255 * lamps, 255 * lamps, 255 * lamps), alpha))
 
   def _draw_mirrored(self, name: str, lamp: tuple[float, float], x: float, y: float, meter: float, alpha: float, lit: float, tint: RGB) -> None:
     """What the wet road shows of a car: its lower part upside down, and its lights as long streaks."""
@@ -929,12 +965,14 @@ class DrawnRoad(ModelRenderer):
     x = max(car.ahead.x, 2.5) + RADAR_TO_CAMERA
     px, py = (float(p) for p in self._put(x, car.side.x))
     meter, alpha = FOCAL / (x - EYE) * OTHERS, smooth(car.there)
+    paint, before = (car.paint or "other", car.before or "other") if ui_state.real_colors else ("other", "other")
     if self._wet > 0:
       lit = 0.6 if slowing else 0.35 * max(self._dark, self._wet)
-      self._draw_mirrored(f"other {OTHER_SCALES[-1] if meter > 14 else OTHER_SCALES[1]}", OTHER.lamp, px, py, meter, alpha, lit, BRAKE if slowing else RED)
+      self._draw_mirrored(f"{paint} {OTHER_SCALES[-1] if meter > 14 else OTHER_SCALES[1]}", OTHER.lamp, px, py, meter, alpha, lit, BRAKE if slowing else RED)
     draw_texture(self._textures["disc"], px - 1.1 * meter, py - 0.11 * meter, 2.2 * meter, 0.22 * meter, color((0, 0, 0), 0.42 * alpha))  # its shadow
     size = next((size for size in OTHER_SCALES if size >= 0.95 * meter), OTHER_SCALES[-1])
-    self._draw_sprite(f"other {size}", px, py, meter, alpha, 1.0 if slowing or self._dark > 0.3 else 0.62)
+    bodies = [(f"{paint} {size}", 1.0)] if car.painted >= 1 or paint == before else [(f"{before} {size}", 1.0), (f"{paint} {size}", smooth(car.painted))]
+    self._draw_sprite(bodies, f"other {size} lights", px, py, meter, alpha, 1.0 if slowing or self._dark > 0.3 else 0.62)
     if self._wet > 0:
       self._draw_spray(px, py, meter, v, self._last, alpha)
     glow = 0.26 * self._dark * smooth((meter - 7) / 3)  # further off it is too small to see
@@ -953,7 +991,7 @@ class DrawnRoad(ModelRenderer):
     for grow, alpha in ((1.0, 0.30), (0.86, 0.34)):
       ellipse(px, py, 1.14 * meter * grow, 0.13 * meter * grow, color((0, 0, 0), alpha))
     py += min(0.0, push) * 0.028 * meter  # the rear comes up under braking
-    self._draw_sprite(name, px, py, meter, 1.0, 0.72 + 0.28 * lit)
+    self._draw_sprite([(name, 1.0)], f"{name} lights", px, py, meter, 1.0, 0.72 + 0.28 * lit)
     if self._wet > 0:
       self._draw_spray(px, py, meter, car_state.vEgo, now, 1.0)
     if max(braking, dark) > 0.03:

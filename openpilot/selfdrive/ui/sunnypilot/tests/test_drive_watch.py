@@ -21,9 +21,9 @@ from openpilot.sunnypilot.selfdrive.ui.camera_cars import CameraCars
 from openpilot.sunnypilot.selfdrive.ui.drive_tracker import DriveTracker
 from openpilot.sunnypilot.selfdrive.ui.engine_watch import EngineWatch
 from openpilot.sunnypilot.selfdrive.ui.home_place import Whereabouts
-from openpilot.sunnypilot.selfdrive.ui.lane_lines import LaneLines
 from openpilot.sunnypilot.selfdrive.ui.map_roads import MapRoads
 from openpilot.sunnypilot.selfdrive.ui.rain_watch import RainWatch
+from openpilot.sunnypilot.selfdrive.ui.road_camera import RoadCamera
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, SpeedSign, Why
 from openpilot.sunnypilot.selfdrive.ui.states import StateFinder, StateWatch
 
@@ -49,7 +49,7 @@ class TestDriveWatch(OpenpilotTestCase):
     self.engine = EngineWatch(lambda: None)
     self.patch(mock.patch.object(self.engine, "_read", self.read_engine))
     self.rain = mock.Mock(spec=RainWatch)
-    self.map_roads, self.lane_lines, self.camera_cars = mock.Mock(spec=MapRoads), mock.Mock(spec=LaneLines), mock.Mock(spec=CameraCars)
+    self.map_roads, self.road_camera, self.camera_cars = mock.Mock(spec=MapRoads), mock.Mock(spec=RoadCamera), mock.Mock(spec=CameraCars)
     self.watch = StateWatch(dict, [])
     square = np.array([(-109.05, 37.0), (-109.05, 41.0), (-102.05, 41.0), (-102.05, 37.0)])
     self.watch._loading, self.watch._finder = True, StateFinder({"CO": [square], "WY": [square + (0, 4)]})
@@ -58,7 +58,8 @@ class TestDriveWatch(OpenpilotTestCase):
                         "speed_sign": SpeedSign(), "slowdown": Slowdown(), "state_watch": self.watch, "drive_art": True, "state_lines": True,
                         "_place_time": float("-inf"), "_was_live": False, "parked": False, "engine_watch": self.engine, "electric_glow": True,
                         "rain_watch": self.rain, "drawn_road": True, "side_roads": True, "map_roads": self.map_roads,
-                        "real_lines": True, "lane_lines": self.lane_lines, "next_lanes": True, "camera_cars": self.camera_cars,
+                        "real_lines": True, "real_colors": False, "real_sky": False, "road_camera": self.road_camera,
+                        "next_lanes": True, "camera_cars": self.camera_cars,
                         "home_welcome": True, "whereabouts": Whereabouts()}.items():
       self.patch(mock.patch.object(ui_state, name, value))
     self.patch(mock.patch.object(ui_state_sp, "time", SimpleNamespace(monotonic=lambda: self.now)))
@@ -177,7 +178,7 @@ class TestDriveWatch(OpenpilotTestCase):
   def test_the_helpers_only_run_for_what_is_on(self):
     def on() -> tuple[bool, ...]:
       self.run_for(0.2)
-      return tuple(helper.run.call_args.args[0] for helper in (self.map_roads, self.lane_lines, self.camera_cars))
+      return tuple(helper.run.call_args.args[0] for helper in (self.map_roads, self.road_camera, self.camera_cars))
     self.messages["carParams"].carFingerprint = "HONDA_CRV_6G"
     assert on() == (True, True, True)
     for name, without in (("drawn_road", (False, False, False)), ("side_roads", (False, True, True)), ("real_lines", (True, False, True)),
@@ -185,6 +186,9 @@ class TestDriveWatch(OpenpilotTestCase):
       with mock.patch.object(ui_state, name, False):
         assert on() == without
       assert on() == (True, True, True)
+    for name in ("real_lines", "real_colors", "real_sky"):  # any of them takes the camera
+      with mock.patch.object(ui_state, "real_lines", False), mock.patch.object(ui_state, name, True):
+        assert on() == (True, True, True)
     self.messages["carParams"].carFingerprint = "TOYOTA_COROLLA_TSS2"  # its radar tells
     assert on() == (True, True, False)
 

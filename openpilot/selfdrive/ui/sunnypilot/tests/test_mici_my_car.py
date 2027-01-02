@@ -14,6 +14,7 @@ from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car, my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Lock
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import count_text
 from openpilot.selfdrive.ui.sunnypilot.tests.test_mici_my_car_rules import COROLLA, CRV, TOYOTA_PAGE, car_params, ui_flags
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -61,28 +62,56 @@ class TestMyCarPage(OpenpilotTestCase):
       mock.patch.object(type(ui_state), "engaged", new_callable=mock.PropertyMock, return_value=engaged),
       mock.patch.object(my_car.rl, "get_time", lambda: 0.0),
       mock.patch.object(my_car.gui_app, "push_widget", self.pushed.append),
+      mock.patch.object(my_car.rules, "load_platforms", lambda: {"nothing": {}}),
       mock.patch.object(my_car, "BigConfirmationDialog", lambda title, icon, confirm_callback: (title, confirm_callback)),
     )
     for patcher in patchers:
       patcher.start()
       self.addCleanup(patcher.stop)
 
-    page = object.__new__(my_car.MyCarLayoutMici)
-    page._platforms = {}
+    my_car.PLATFORMS.clear()
+    page = object.__new__(my_car.CarPage)
     page._offers = {}
     page._last_sync = 0.0
     page._slide_icon = None
     page._info = mock.Mock()
     page._toggles = {key: FakeToggle() for key in rules.SETTING_KEYS}
-    page._device_toggles = {switch.param: FakeToggle() for switch in my_car.DEVICE_SWITCHES}
     page._groups = {}
     page._group_cards = {group: FakeToggle() for group in my_car.driving.Group}
-    page._states_card = FakeToggle()
-    page._home_card = FakeToggle()
-    page._shots_card = FakeToggle()
-    page._drawn_card = FakeToggle()
     page._sync()
     return page
+
+  def switches(self, which: tuple) -> dict[str, Any]:
+    toggles: dict[str, Any] = {switch.param: FakeToggle() for switch in which}
+    my_car.sync_device_toggles(toggles)
+    return toggles
+
+  def test_six_groups_and_what_is_set_in_them(self):
+    self.open_page(CRV)
+    self.patch_state(home=None)
+    def lines() -> list[str]:
+      return [my_car.section_line(section) for section in my_car.Section]
+    assert lines() == ["honda crv 6g", "soft", "on", "off", "on", "not set yet"]
+    my_car.set_device_switch(my_car.QUIET_PARAM, True)
+    for param in (my_car.STRIP_PARAM, my_car.RECAP_PARAM):
+      my_car.set_device_switch(param, False)
+    my_car.set_device_switch(my_car.DRAWN_ROAD_PARAM, True)
+    self.patch_state(home=(1.0, 2.0))
+    assert lines() == ["honda crv 6g", "quiet", "off", "mountains", "off", "saved"]
+    my_car.set_device_switch(my_car.QUIET_PARAM, False)
+    my_car.set_device_switch(my_car.GENTLE_PARAM, False)
+    with mock.patch.object(my_car, "saved_shots", lambda: [Path()] * 3):
+      assert lines()[1:5:3] == ["normal", "3 pictures"]
+    self.patch_state(CP=None)
+    assert lines()[0] == "no car yet"
+
+  def test_every_switch_is_in_one_group(self):
+    groups = (my_car.SOUND_SWITCHES, my_car.STRIP_SWITCHES, my_car.DRIVE_SWITCHES, my_car.DRAWN_SWITCHES, my_car.HOME_SWITCHES)
+    params = [switch.param for group in groups for switch in group]
+    assert len(params) == len(set(params)) == len(my_car.SWITCH_PARAMS) == 31
+    for group in groups:
+      for switch in group:
+        assert switch.title == switch.title.lower() and switch.hint == switch.hint.lower() and switch.description.endswith("."), switch.param
 
   def test_page_offers_the_cars_toggles(self):
     corolla = self.open_page(COROLLA)
@@ -96,20 +125,22 @@ class TestMyCarPage(OpenpilotTestCase):
 
   def test_status_strip_switch(self):
     for platform in (COROLLA, CRV):
-      page = self.open_page(platform)
-      toggle = page._device_toggles[my_car.STRIP_PARAM]
+      self.open_page(platform)
+      toggles = self.switches(my_car.STRIP_SWITCHES)
+      toggle = toggles[my_car.STRIP_PARAM]
       assert toggle.checked  # on unless turned off
       my_car.set_device_switch(my_car.STRIP_PARAM, False)
       assert not self.params.get_bool(my_car.STRIP_PARAM)
-      page._sync()
+      my_car.sync_device_toggles(toggles)
       assert not toggle.checked
       my_car.set_device_switch(my_car.STRIP_PARAM, True)
-      page._sync()
+      my_car.sync_device_toggles(toggles)
       assert toggle.checked
 
   def test_quiet_mode_switch_drives_the_real_sound_rules(self):
-    page = self.open_page(CRV)
-    toggle = page._device_toggles[my_car.QUIET_PARAM]
+    self.open_page(CRV)
+    toggles = self.switches(my_car.SOUND_SWITCHES)
+    toggle = toggles[my_car.QUIET_PARAM]
     assert not toggle.checked  # off unless turned on
 
     chimes = (AudibleAlert.engage, AudibleAlert.disengage, AudibleAlert.refuse, AudibleAlert.prompt, AudibleAlert.preAlert)
@@ -120,7 +151,7 @@ class TestMyCarPage(OpenpilotTestCase):
     assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
 
     my_car.set_device_switch(my_car.QUIET_PARAM, True)
-    page._sync()
+    my_car.sync_device_toggles(toggles)
     assert toggle.checked
     sounds = QuietMode()
     assert not any(sounds.should_play_sound(alert) for alert in chimes)
@@ -131,22 +162,22 @@ class TestMyCarPage(OpenpilotTestCase):
     assert all(sounds.should_play_sound(alert) for alert in chimes + warnings)
 
   def test_gentle_sounds_switch(self):
-    page = self.open_page(COROLLA)
-    toggle = page._device_toggles[my_car.GENTLE_PARAM]
+    self.open_page(COROLLA)
+    toggles = self.switches(my_car.SOUND_SWITCHES)
+    toggle = toggles[my_car.GENTLE_PARAM]
     assert toggle.checked  # on unless turned off
     my_car.set_device_switch(my_car.GENTLE_PARAM, False)
     assert not self.params.get_bool(my_car.GENTLE_PARAM)
-    page._sync()
+    my_car.sync_device_toggles(toggles)
     assert not toggle.checked
-    assert [switch.param for switch in my_car.DEVICE_SWITCHES] == [my_car.QUIET_PARAM, my_car.GENTLE_PARAM, my_car.STRIP_PARAM]
+    assert list(toggles) == [my_car.QUIET_PARAM, my_car.GENTLE_PARAM]
 
   def test_look_switches(self):
     self.open_page(CRV)
-    params = [switch.param for switch in my_car.LOOK_SWITCHES]
-    assert params == ["EngageGlow", "ElectricGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "DriveShots", "StateWelcome",
-                      "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled"]
-    toggles: Any = {param: FakeToggle() for param in params}
-    my_car.sync_device_toggles(toggles)
+    toggles = self.switches((*my_car.DRIVE_SWITCHES, *my_car.HOME_SWITCHES))
+    params = list(toggles)
+    assert params == ["DriveRecap", "DriveRecords", "SmoothScore", "DriveArt", "DriveShots", "StateWelcome",
+                      "HomeWelcome", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled"]
     assert all(toggle.checked for toggle in toggles.values())  # on unless turned off
     for param in params:
       my_car.set_device_switch(param, False)
@@ -158,14 +189,14 @@ class TestMyCarPage(OpenpilotTestCase):
 
   def test_strip_switches(self):
     self.open_page(CRV)
-    toggles: Any = {switch.param: FakeToggle() for switch in my_car.STRIP_SWITCHES}
-    my_car.sync_device_toggles(toggles)
+    toggles = self.switches(my_car.STRIP_SWITCHES)
     # the stock settings behind two of them start off, and stay off until someone turns them on here
     assert {param: toggle.checked for param, toggle in toggles.items()} == \
-           {"LaneChangeLight": True, "GreenLightAlert": False, "NightStrip": True, "RoadNameToggle": False,
+           {"StatusStrip": True, "EngageGlow": True, "ElectricGlow": True, "CarLooks": True, "LaneChangeLight": True,
+            "GreenLightAlert": False, "NightStrip": True, "RoadNameToggle": False,
             "SpeedLimitSign": True, "SlowdownNotes": True, "TrafficTimer": True, "GapMeter": True}
 
-  def open_home(self, page: Any) -> Any:
+  def open_home(self) -> Any:
     home = object.__new__(my_car.HomePage)
     home._last_sync, home._icon, home._toggles = 0.0, None, {my_car.HOME_WELCOME_PARAM: FakeToggle()}
     home._set_card, home._forget_card = FakeToggle(), FakeToggle()
@@ -173,12 +204,13 @@ class TestMyCarPage(OpenpilotTestCase):
     return home
 
   def test_saving_and_forgetting_home(self):
-    page = self.open_page(CRV)
+    def line() -> str:
+      return my_car.section_line(my_car.Section.HOME)
+    self.open_page(CRV)
     self.patch_state(home=None, parked=False, whereabouts=Whereabouts())
-    page._sync()
-    home = self.open_home(page)
+    home = self.open_home()
     assert home._toggles[my_car.HOME_WELCOME_PARAM].checked  # on unless turned off
-    assert (page._home_card.value, home._set_card.value) == ("not set yet", "in park, car on")
+    assert (line(), home._set_card.value) == ("not set yet", "in park, car on")
 
     ui_state.parked = True
     home._sync()
@@ -198,9 +230,8 @@ class TestMyCarPage(OpenpilotTestCase):
     assert ui_state.home == (39.7392, -104.9903)
     assert self.params.get("HomePlace") == {"latitude": 39.7392, "longitude": -104.9903}
     ui_state.whereabouts.add(time.monotonic(), 1000.0, 39.7393, -104.9903, 4.0)
-    page._sync()
     home._sync()
-    assert (page._home_card.value, home._set_card.value) == ("saved", "saved")
+    assert (line(), home._set_card.value) == ("saved", "saved")
 
     home._ask_to_forget()
     title, confirm = self.pushed.pop()
@@ -214,53 +245,64 @@ class TestMyCarPage(OpenpilotTestCase):
       patcher.start()
       self.addCleanup(patcher.stop)
 
-  def test_card_for_the_saved_shots(self):
-    page = self.open_page(CRV)
-    assert (page._shots, page._shots_card.value) == (0, "none yet")
-    for count, words in ((1, "1 picture"), (3, "3 pictures")):
+  def test_cards_for_the_saved_shots_and_the_states(self):
+    self.open_page(CRV)
+    page: Any = object.__new__(my_car.DrivesPage)
+    page._last_sync, page._toggles = 0.0, {switch.param: FakeToggle() for switch in my_car.DRIVE_SWITCHES}
+    page._shots_card, page._states_card = FakeToggle(), FakeToggle()
+    self.patch_state(state_watch=mock.Mock(visited=["MD", "VA"]))
+    for count, words in ((0, "none yet"), (1, "1 picture"), (3, "3 pictures")):
       with mock.patch.object(my_car, "saved_shots", lambda count=count: [Path()] * count):
         page._sync()
       assert (page._shots, page._shots_card.value) == (count, words)
-    description, = (switch.description for switch in my_car.LOOK_SWITCHES if switch.param == "DriveShots")
+    assert page._states_card.value == count_text(2) and all(toggle.checked for toggle in page._toggles.values())
+    description, = (switch.description for switch in my_car.DRIVE_SWITCHES if switch.param == "DriveShots")
     assert f"newest {MOST_SHOTS} are kept" in description
 
   def test_drawn_road_and_its_worlds(self):
-    page = self.open_page(CRV)
-    assert page._drawn_card.value == "off" and not self.params.get("DrawnRoad", return_default=True)  # until someone turns it on
-    drawn: Any = object.__new__(my_car.DrawnRoadPage)
-    drawn._last_sync, drawn._toggles = 0.0, {switch.param: FakeToggle() for switch in my_car.DRAWN_SWITCHES}
-    drawn._world_cards = {name: FakeToggle() for name in my_car.WORLD_CHOICES}
-    drawn._sync()
-    assert {param for param, toggle in drawn._toggles.items() if toggle.checked} == {switch.param for switch in my_car.DRAWN_SWITCHES[1:]}
-    assert [name for name, card in drawn._world_cards.items() if card.checked] == ["mountains"]
+    self.open_page(CRV)
+    def line() -> str:
+      return my_car.section_line(my_car.Section.DRAWN)
+    assert line() == "off" and not self.params.get("DrawnRoad", return_default=True)  # until someone turns it on
+    toggles = self.switches(my_car.DRAWN_SWITCHES)
+    assert {param for param, toggle in toggles.items() if toggle.checked} == {switch.param for switch in my_car.DRAWN_SWITCHES[1:]}
+    worlds: Any = object.__new__(my_car.WorldPage)
+    picked = worlds._on_pick = mock.Mock()
+    worlds._cards = {name: FakeToggle() for name in my_car.WORLD_CHOICES}
+    worlds._sync()
+    assert [name for name, card in worlds._cards.items() if card.checked] == ["mountains"]
 
     my_car.set_device_switch(my_car.DRAWN_ROAD_PARAM, True)
-    page._sync()
-    assert page._drawn_card.value == "mountains"
+    assert line() == "mountains"
     for name, (title, _) in my_car.WORLD_CHOICES.items():
-      drawn._pick(name)
-      page._sync()
-      assert self.params.get("DrawnRoadWorld") == name and page._drawn_card.value == title
-      assert [other for other, card in drawn._world_cards.items() if card.checked] == [name]
+      picked.reset_mock()
+      worlds._pick(name)
+      assert self.params.get("DrawnRoadWorld") == name and line() == title and picked.call_count == 1
+      assert [other for other, card in worlds._cards.items() if card.checked] == [name]
     self.params.put("DrawnRoadWorld", "atlantis", block=True)  # from another version
-    drawn._sync()
-    page._sync()
-    assert page._drawn_card.value == "mountains" and drawn._world_cards["mountains"].checked
+    worlds._sync()
+    assert line() == "mountains" and worlds._cards["mountains"].checked
 
-    for param in ("DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes"):
+    for param in ("DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes", "DrawnRoadRealColors", "DrawnRoadRealSky"):
       for state in (False, True):
         my_car.set_device_switch(param, state)
-        drawn._sync()
-        assert drawn._toggles[param].checked == self.params.get_bool(param) == state
+        my_car.sync_device_toggles(toggles)
+        assert toggles[param].checked == self.params.get_bool(param) == state
         assert self.params.get_bool("DrawnRoad")
 
   def test_its_switches_only_show_with_the_drawn_road(self):
     toggles = {switch.param: mock.Mock() for switch in my_car.DRAWN_SWITCHES}
-    with mock.patch.object(my_car, "device_toggles", lambda switches: toggles), mock.patch.object(my_car.driving, "TapCard"), \
-         mock.patch.object(my_car.NavScroller, "__init__", lambda page: setattr(page, "_scroller", mock.Mock())):
-      my_car.DrawnRoadPage()
+    with mock.patch.object(my_car, "device_toggles", lambda switches: toggles), mock.patch.object(my_car, "WorldPage"), \
+         mock.patch.object(my_car, "ValueTile") as card, \
+         mock.patch.object(my_car.TilePage, "__init__", lambda page: setattr(page, "_scroller", mock.Mock(items=[1, 2, 3]))):
+      page: Any = my_car.DrawnRoadPage()
+    assert page._scroller.items == [1, 3, 2]  # the background comes right after the switch
+    (shown,), _ = card.return_value.set_visible.call_args
+    for state in (True, False):
+      with mock.patch.object(ui_state, "drawn_road", state):
+        assert shown() == state
     toggles[my_car.DRAWN_ROAD_PARAM].set_visible.assert_not_called()
-    for param in (my_car.DRAWN_CAR_PARAM, my_car.SIDE_ROADS_PARAM, my_car.REAL_LINES_PARAM):
+    for param in (my_car.DRAWN_CAR_PARAM, my_car.SIDE_ROADS_PARAM, my_car.REAL_LINES_PARAM, my_car.REAL_COLORS_PARAM, my_car.REAL_SKY_PARAM):
       (visible,), _ = toggles[param].set_visible.call_args
       for state in (True, False):
         with mock.patch.object(ui_state, "drawn_road", state):
@@ -290,7 +332,8 @@ class TestMyCarPage(OpenpilotTestCase):
     assert looks == {"QuietMode", "GentleSounds", "StatusStrip", "LaneChangeLight", "GreenLightAlert", "LeadDepartAlert", "StandstillTimer", "NightStrip",
                      "RoadNameToggle", "EngageGlow", "CarLooks", "DriveRecap", "DriveRecords", "SmoothScore", "CarOnRoad", "SeasonScenes", "ScreenSaverEnabled",
                      "SpeedLimitSign", "SlowdownNotes", "TrafficTimer", "StateWelcome", "DriveArt", "GapMeter", "ElectricGlow", "HomeWelcome", "DriveShots",
-                     "DrawnRoad", "DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes"}
+                     "DrawnRoad", "DrawnRoadCar", "DrawnRoadSideRoads", "DrawnRoadRealLines", "DrawnRoadNextLanes",
+                     "DrawnRoadRealColors", "DrawnRoadRealSky"}
 
   def test_first_look_away_sound_in_quiet_mode_is_the_repeating_warning(self):
     # the three stages of looking away: quiet mode silences only the first, the stock timings are untouched

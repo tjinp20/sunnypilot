@@ -73,20 +73,14 @@ class TestMyCarDrivingPages(OpenpilotTestCase):
     return page
 
   def open_my_car(self):
-    page = object.__new__(my_car.MyCarLayoutMici)
-    page._platforms = {}
+    page = object.__new__(my_car.CarPage)
     page._offers = {}
     page._groups = {}
     page._last_sync = 0.0
     page._slide_icon = None
     page._info = mock.Mock()
     page._toggles = {key: FakeToggle() for key in my_car_rules.SETTING_KEYS}
-    page._device_toggles = {switch.param: FakeToggle() for switch in my_car.DEVICE_SWITCHES}
     page._group_cards = {group: FakeToggle() for group in Group}
-    page._states_card = FakeToggle()
-    page._home_card = FakeToggle()
-    page._shots_card = FakeToggle()
-    page._drawn_card = FakeToggle()
     page._sync()
     return page
 

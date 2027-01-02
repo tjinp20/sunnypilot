@@ -11,7 +11,7 @@ line, and lays what it finds along the road as you drive over it. A solid line h
 a quarter of the way, and again every forty feet.
 
 It is only for the picture on the screen, and nothing that drives the car knows about it. Looking takes too long for the screen, so
-lane_reader.py does it, see lane_lines.py.
+road_camera_reader.py does it, see road_camera.py.
 """
 from dataclasses import dataclass
 from enum import IntEnum

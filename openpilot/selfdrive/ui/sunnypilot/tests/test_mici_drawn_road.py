@@ -28,6 +28,7 @@ from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import drawn_road, real_lines, side_roads
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.drawn_road import EYE, HORIZON, ROAD_LEAST, ROAD_MOST, DrawnRoad, Side, uncovered
 from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
+from openpilot.sunnypilot.selfdrive.ui.car_colors import PAINTS
 from openpilot.sunnypilot.selfdrive.ui.car_pictures import CAR_PICTURES
 from openpilot.sunnypilot.selfdrive.ui.lane_paint import Kind, Paint
 from openpilot.sunnypilot.selfdrive.ui.map_roads import Fix
@@ -60,6 +61,9 @@ class Drawing:
 
   def get_time(self) -> float:
     return self.now
+
+  def update_texture(self, *args) -> None:
+    self.calls.append(("update_texture", args))
 
   def polygon(self, rect, points, tint=None, gradient=None) -> None:
     self.calls.append(("polygon", (rect, np.array(points), tint, gradient)))
@@ -104,7 +108,8 @@ class DrawnRoadCase(OpenpilotTestCase):
     self.patch(ui_state, sm=sm, status=UIStatus.ENGAGED, darkness=0.0, sun=None, sun_climbing=False, rain_watch=SimpleNamespace(amount=0.0),
                drawn_road=True, drawn_road_world="mountains", drawn_road_car=True, rainbow_path=False, has_longitudinal_control=False,
                map_roads=SimpleNamespace(shapes=None, fix=None, knows=None, tell=lambda half: True),
-               next_lanes=True, real_lines=True, lane_lines=SimpleNamespace(paint=None, free=False, ask=mock.Mock(return_value=True)),
+               next_lanes=True, real_lines=True, real_colors=True, real_sky=True,
+               road_camera=SimpleNamespace(paint=None, colors=None, clouds=None, free=False, ask=mock.Mock(return_value=True)),
                camera_cars=SimpleNamespace(on=False, take=lambda: None),
                active_bundle=None, received_since_started=lambda service: service in self.received)
     self.patch(drawn_road, rl=self.drawing, draw_polygon=self.drawing.polygon, detected_car=lambda: self.car, screen_scale=lambda: 1)
@@ -135,6 +140,16 @@ class DrawnRoadCase(OpenpilotTestCase):
     lead = self.messages["radarState"].leadOne
     lead.present = ahead is not None
     lead.dRel, lead.yRel = ahead or 0.0, side
+
+  def show_camera(self) -> None:
+    """All it takes to know where something is in the camera picture."""
+    self.messages["extrinsicsCalibration"] = SimpleNamespace(rpyCalib=[0.0, 0.01, 0.0])
+    self.messages["deviceState"] = SimpleNamespace(deviceType="mici")
+    self.messages["narrowRoadCameraState"] = SimpleNamespace(sensor="os04c10")
+    self.sm.recv_frame = {"extrinsicsCalibration": 1}
+    self.messages["modelV2"].frameId = 1234
+    for line in self.messages["modelV2"].laneLines:
+      line.z = [1.2] * len(X)
 
   def painted(self, road: DrawnRoad) -> bool:
     until = time.monotonic() + 20
@@ -954,7 +969,7 @@ class TestRealLines(DrawnRoadCase):
     super().setUp()
     self.now = 50.0
     self.map: Any = ui_state.map_roads
-    self.camera: Any = ui_state.lane_lines
+    self.camera: Any = ui_state.road_camera
     self.patch(side_roads, time=SimpleNamespace(monotonic=lambda: self.now))
     self.patch(real_lines, time=SimpleNamespace(monotonic=lambda: self.now))
     self.edges(-7.0, 8.0)
@@ -1139,19 +1154,15 @@ class TestRealLines(DrawnRoadCase):
 
   def test_what_it_asks(self):
     lines = self.camera
-    self.messages["extrinsicsCalibration"] = SimpleNamespace(rpyCalib=[0.0, 0.01, 0.0])
-    self.messages["deviceState"] = SimpleNamespace(deviceType="mici")
-    self.messages["narrowRoadCameraState"] = SimpleNamespace(sensor="os04c10")
-    self.sm.recv_frame = {"extrinsicsCalibration": 1}
-    self.messages["modelV2"].frameId = 1234
-    for line in self.messages["modelV2"].laneLines:
-      line.z = [1.2] * len(X)
+    self.show_camera()
     road = self.road()
     lines.ask.assert_not_called()  # it is not free
     lines.free = True
     self.frames(road, 60)
     assert 4 <= lines.ask.call_count <= 5
-    look = lines.ask.call_args.args[0]
+    ask = lines.ask.call_args.args[0]
+    look = ask.lines
+    assert ask.frame == 1234 and ask.cars is None and not ask.sky  # nobody knows how high the sun is
     assert look.frame == 1234 and look.seen.all() and road._travel - 0.5 * 25 < look.travel <= road._travel
     np.testing.assert_allclose(look.sides[:, 0], [-5.4, -1.8, 1.8, 5.4], atol=1e-5)
     u, v, depth = look.picture_from_road @ np.array([10.0, 0.0, 1.2])
@@ -1177,3 +1188,168 @@ class TestRealLines(DrawnRoadCase):
       assert np.isfinite(self.drawing.numbers()).all()
       width = road._edges[1] - road._edges[0]
       assert (width >= 2 * ROAD_LEAST - 1e-3).all() and (width <= 2 * ROAD_MOST + 1e-3).all()
+
+
+class TestRealColors(DrawnRoadCase):
+  def setUp(self):
+    super().setUp()
+    self.camera: Any = ui_state.road_camera
+    self.camera.free = True
+    self.show_camera()
+    self.names: dict[int, str] = {}
+    self.sun(40.0)
+    self.camera.ask = mock.Mock(side_effect=self.hear)
+    self.known: list[str | None] | None = None  # what it will say
+
+  def sun(self, height: float | None) -> None:
+    ui_state.sun, ui_state.darkness = height, darkness_at(height) if height is not None else 0.0
+
+  def hear(self, ask: Any) -> bool:
+    self.camera.colors = tuple(self.known) if self.known is not None and ask.cars is not None else None
+    return True
+
+  def road(self) -> DrawnRoad:
+    road = DrawnRoad()
+    assert self.painted(road)
+    self.names = {id(texture): name for name, texture in road._textures.items()}
+    return road
+
+  def cars(self) -> dict[str, int]:
+    """The bodies of the other cars in the last frame, and how strong each is."""
+    out = {}
+    for call, args in self.drawing.calls:
+      if call == "draw_texture_pro":
+        name, _, size = self.names.get(id(args[0]), "").partition(" ")
+        if name in (*PAINTS, "other") and size.isdigit():
+          out[name] = args[-1].a
+    return out
+
+  def asked(self) -> list[Any]:
+    return [call.args[0] for call in self.camera.ask.call_args_list]
+
+  def test_a_car_gets_its_color_bit_by_bit(self):
+    self.lead(30.0)
+    road = self.road()
+    self.frames(road, 60)
+    assert set(self.cars()) == {"other"}
+    self.known = ["red"]
+    steps = []
+    for _ in range(90):
+      self.frames(road)
+      steps.append(self.cars().get("red", 0))
+    assert steps[-1] == 255 and set(self.cars()) == {"red"}
+    assert (np.diff(steps) >= 0).all() and np.diff(steps).max() < 20
+    self.known = [None]  # it is no longer sure, so it stays
+    self.frames(road, 200)
+    assert set(self.cars()) == {"red"}
+
+  def test_where_it_looks(self):
+    self.lead(30.0, side=0.4)
+    road = self.road()
+    self.frames(road, 120)
+    asks = [ask for ask in self.asked() if ask.cars is not None]
+    assert 5 <= len(asks) <= 7
+    (ahead, side, down, speed), = asks[-1].cars.places.tolist()
+    np.testing.assert_allclose([ahead, side, down, speed], [30 + drawn_road.RADAR_TO_CAMERA, -0.4, 1.2, 0.0], atol=1e-5)
+    assert asks[-1].frame == 1234 and asks[-1].sun == 40.0
+
+  def test_another_car_does_not_take_over_the_color(self):
+    self.lead(30.0)
+    road = self.road()
+    self.known = ["red"]
+    self.frames(road, 120)
+    assert set(self.cars()) == {"red"}
+    self.known = None
+    self.lead(70.0)
+    self.frames(road, 3)
+    assert set(self.cars()) == {"other"}
+    self.known = ["white"]
+    self.frames(road, 90)
+    assert set(self.cars()) == {"white"}
+
+  def test_it_does_not_look_after_sunset_or_when_it_is_off(self):
+    self.lead(30.0)
+    road = self.road()
+    self.known = ["blue"]
+    for height, on, colors, sky in ((-1.0, True, False, True), (-10.0, True, False, False), (None, True, False, False), (40.0, False, False, False),
+                                    (40.0, True, True, True)):
+      with self.subTest(sun=height, on=on):
+        self.sun(height)
+        self.patch(ui_state, real_colors=on, real_sky=on)
+        self.camera.ask.reset_mock()
+        self.frames(road, 200)
+        assert any(ask.cars is not None for ask in self.asked()) == colors and any(ask.sky for ask in self.asked()) == sky
+        assert set(self.cars()) == ({"blue"} if colors else {"other"})
+        self.lead(None)
+        self.frames(road, 60)
+        self.lead(30.0)
+
+  def test_turning_it_off_makes_them_all_the_same_again(self):
+    self.lead(30.0)
+    road = self.road()
+    self.known = ["green"]
+    self.frames(road, 120)
+    self.patch(ui_state, real_colors=False)
+    self.frames(road, 1)
+    assert set(self.cars()) == {"other"}
+
+  def test_nobody_waits_for_a_camera_that_does_not_answer(self):
+    self.lead(30.0)
+    road = self.road()
+    self.camera.free = False
+    self.frames(road, 200)
+    self.camera.ask.assert_not_called()
+    assert set(self.cars()) == {"other"}
+
+  def test_the_sky_follows_slowly(self):
+    road = self.road()
+    self.frames(road, 30)
+
+    def sky() -> dict[str, int]:
+      drawn = {self.names.get(id(args[0])): args[-1].a for call, args in self.drawing.calls if call == "draw_texture_pro"}
+      return {name: drawn.get(name, 0) for name in ("clouds", "gray sky")}
+    assert sky() == {"clouds": 0, "gray sky": 0}
+    for clouds, single, sheet in ((0.35, True, False), (1.0, False, True), (0.0, False, False)):
+      self.camera.clouds = clouds
+      before = sky()
+      for _ in range(60 * 40):
+        self.frames(road)
+        now = sky()
+        assert all(abs(now[name] - before[name]) < 35 for name in now)
+        before = now
+      assert (before["clouds"] > 150, before["gray sky"] > 200) == (single, sheet)
+      assert (before["clouds"] > 0) == single and (before["gray sky"] > 0) == sheet
+    self.camera.clouds = 1.0
+    self.patch(ui_state, real_sky=False)
+    self.frames(road, 60 * 20)
+    assert sky() == {"clouds": 0, "gray sky": 0}
+
+  def test_a_gray_sky_gets_its_light_only_once(self):
+    """Its own picture does, which is then drawn as it is. In between it is tinted like everything else."""
+    road = self.road()
+    self.frames(road, 30)
+    painted = road._kept["gray sky"].copy()
+    with mock.patch.object(drawn_road.rl, "update_texture") as put:
+      half, day, evening = rl.Color(200, 210, 220, 128), rl.Color(200, 210, 220, 255), rl.Color(120, 90, 80, 255)
+      assert road._light_up_the_gray(half) is half and not put.called
+      for light in (day, evening):
+        put.reset_mock()
+        for _ in range(5):
+          white = road._light_up_the_gray(light)
+          assert (white.r, white.g, white.b, white.a) == (255, 255, 255, 255)
+        (texture, pixels), _ = put.call_args
+        assert put.call_count == 1 and texture is road._textures["gray sky"]
+        assert pixels.dtype == np.uint8 and np.array_equal(pixels[..., 3], painted[..., 3])
+        assert np.abs(pixels[..., :3] - painted[..., :3] * np.array((light.r, light.g, light.b)) / 255).max() <= 1
+      put.reset_mock()
+      assert road._light_up_the_gray(half) is half and road._light_up_the_gray(half) is half
+      assert put.call_count == 1 and np.array_equal(put.call_args.args[1], painted)
+
+  def test_worlds_that_are_always_at_night_keep_their_sky(self):
+    self.camera.clouds = 1.0
+    for name, world in WORLDS.items():
+      ui_state.drawn_road_world = name
+      road = self.road()
+      self.frames(road, 300)
+      assert ("clouds" in road._textures) == world.by_day == (name in ("mountains", "coast", "desert", "fall"))
+      assert road._light is not None and (road._light.clouds > 0.3) == world.by_day

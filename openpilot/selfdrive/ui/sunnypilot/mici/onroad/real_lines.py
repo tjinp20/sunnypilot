@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 The lines of the drawn road as they really are: solid or with gaps, white or yellow, and a shoulder past the last one.
 
-How they are painted comes from the camera, see lane_lines.py. Until that is known, a line has gaps, and there is a line along the edge of the
+How they are painted comes from the camera, see road_asks.py. Until that is known, a line has gaps, and there is a line along the edge of the
 road, as without this. Nothing here tells a shoulder from a place to park: nobody sees that, so it is just road without lanes.
 
 Everything is in meters to the right of the camera, at the distances the drawn road is worked out for. Side 0 is the left one, 1 the right one.
@@ -17,16 +17,12 @@ from typing import Any
 
 import numpy as np
 
-from openpilot.common.transformations.camera import DEVICE_CAMERAS, view_frame_from_device_frame
-from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import LANE_LINE_PROB
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.side_roads import LOST
 from openpilot.sunnypilot.selfdrive.ui import lane_paint
-from openpilot.sunnypilot.selfdrive.ui.lane_paint import LINES, Kind, Look, moved_over
+from openpilot.sunnypilot.selfdrive.ui.lane_paint import LINES, Kind, moved_over
 
-LOOK_EVERY = 0.2  # seconds. At highway speed it still sees every bit of road twice
-SLOWEST = 2.0  # m/s. Under this there is nothing new to see
 GONE = 0.2  # how sure the model still has to be of a line that was there. For a new one it is LANE_LINE_PROB
 SAME = 1.2  # m between a line and where it was when it was looked at
 OLD = 60.0  # m after which that no longer counts
@@ -71,9 +67,6 @@ class RealLines:
     self._at = int(ahead.searchsorted(lane_paint.AHEAD[lane_paint.AT]))
     self._near = slice(int(ahead.searchsorted(NEAR)), int(ahead.searchsorted(FURTHEST)))
     self._far = int(ahead.searchsorted(FURTHEST))
-    self._asked_at = -math.inf
-    self._camera: np.ndarray | None = None
-    self._camera_frame = -1
     self.hide()
 
   def hide(self) -> None:
@@ -90,32 +83,6 @@ class RealLines:
     self._where = np.full(LINES, np.nan)
     self._seen = [False] * LINES
 
-  # ---- what the camera is asked
-
-  def _picture_from_road(self) -> np.ndarray | None:
-    """Where a point of the road is in the camera picture."""
-    sm = ui_state.sm
-    if self._camera_frame != sm.recv_frame["extrinsicsCalibration"]:
-      self._camera_frame, self._camera = sm.recv_frame["extrinsicsCalibration"], None
-      angles = sm["extrinsicsCalibration"].rpyCalib
-      camera = DEVICE_CAMERAS.get((str(sm["deviceState"].deviceType), str(sm["narrowRoadCameraState"].sensor)))
-      if len(angles) == 3 and camera is not None:
-        self._camera = camera.narrow_road.intrinsics @ view_frame_from_device_frame @ rot_from_euler(angles)
-    return self._camera
-
-  def ask(self, now: float, model: Any, lines: list[np.ndarray], probs: np.ndarray, travel: float, v: float) -> None:
-    """lines are as the model has them: how far ahead, to the right, and down."""
-    if now - self._asked_at < LOOK_EVERY or v < SLOWEST or not ui_state.lane_lines.free:
-      return
-    camera = self._picture_from_road()
-    if camera is None or any(len(line) < 8 for line in lines):
-      return
-    self._asked_at = now
-    sides, heights = (np.array([np.interp(lane_paint.AHEAD, line[:, 0], line[:, i]) for line in lines]) for i in (1, 2))
-    ui_state.lane_lines.ask(Look(int(model.frameId), travel, sides, heights, probs > LANE_LINE_PROB, camera))
-
-  # ---- what it makes of it
-
   def _read_paint(self, where: np.ndarray, probs: np.ndarray, travel: float) -> None:
     """Finds each line again in what was seen of them. By where it is, as in a lane change they get other numbers."""
     by = moved_over(self._where, np.where(probs > LANE_LINE_PROB, where, np.nan))
@@ -125,7 +92,7 @@ class RealLines:
       self._seen = moved_by(self._seen, by, False)
     self._seen = seen = [prob > (GONE if before else LANE_LINE_PROB) for prob, before in zip(probs.tolist(), self._seen, strict=True)]
     self._where = np.where(seen, where, np.nan)
-    paint = ui_state.lane_lines.paint
+    paint = ui_state.road_camera.paint
     if paint is not None and not 0 <= travel - paint.travel < OLD:
       paint = None
     for i, side in enumerate(where.tolist()):

@@ -13,14 +13,13 @@ from dataclasses import dataclass
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_driving_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_driving_rules import Group, Lock, Offer
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tiles import THIRD, TILE_WIDE, TapTile, TilePage, ValueTile
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import gui_app, MousePos
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
-from openpilot.system.ui.widgets.scroller import NavScroller
 
 SYNC_INTERVAL = 1.0  # seconds between checks for a change made somewhere else, or the car starting
 
@@ -132,39 +131,8 @@ def current_groups() -> dict[Group, list[Offer]]:
   return rules.offered_options(ui_state.CP, facts)
 
 
-def title_font_size(text: str, room: int = 12) -> int:
-  # a title that takes two lines has to leave room for the line under it
-  return 48 if len(text) <= room else 42
-
-
-class TapCard(BigToggle):
-  """A toggle that asks before it flips: the page decides what a tap does."""
-
-  def __init__(self, title: str, hint: str, on_tap: Callable[[], None], description: str = ""):
-    super().__init__(title, hint, description=description)
-    self._on_tap = on_tap
-
-  def _get_label_font_size(self):
-    return title_font_size(self.text, room=11)  # the switch light takes the end of the first line
-
-  def _handle_mouse_release(self, mouse_pos: MousePos):
-    super(BigToggle, self)._handle_mouse_release(mouse_pos)  # the tap itself. BigToggle would flip the pill right away.
-    self._on_tap()
-
-
-class ValueCard(BigButton):
-  """A title with the current value under it. A tap opens something."""
-
-  def __init__(self, title: str, value: str, on_tap: Callable[[], None], description: str = ""):
-    super().__init__(title, value, description=description)
-    self.set_click_callback(on_tap)
-
-  def _get_label_font_size(self):
-    return title_font_size(self.text)
-
-
-class ChoicePage(NavScroller):
-  """One card for each value of a setting, the current one lit. A tap picks. Opens on the current value."""
+class ChoicePage(TilePage):
+  """One tile for each value of a setting, the current one lit. A tap picks. Opens on the current value."""
 
   def __init__(self, key: str, values: tuple[int, ...], selected: int, is_metric: bool, on_pick: Callable[[int], None]):
     super().__init__()
@@ -172,7 +140,8 @@ class ChoicePage(NavScroller):
     self._open_on_selected = False
     self.cards = {}
     for value in values:
-      card = TapCard(choice_label(key, value, is_metric), choice_hint(key, value), lambda v=value: on_pick(v))
+      hint = choice_hint(key, value)
+      card = TapTile(choice_label(key, value, is_metric), hint, lambda v=value: on_pick(v), wide=TILE_WIDE if hint else THIRD)
       card.set_checked(value == selected)
       self.cards[value] = card
     self._scroller.add_widgets(list(self.cards.values()))
@@ -194,7 +163,7 @@ class ChoicePage(NavScroller):
         self._scroller.scroll_to(max(0.0, min(middle, self._scroller._content_size - self._rect.width)))
 
 
-class DrivingOptionsPage(NavScroller):
+class DrivingOptionsPage(TilePage):
   """The settings of one group. Cards for settings the car does not get are hidden, locked ones say why."""
 
   def __init__(self, group: Group):
@@ -205,13 +174,13 @@ class DrivingOptionsPage(NavScroller):
     self._choice_page: ChoicePage | None = None
     self._slide_icon = gui_app.texture("icons_mici/settings/device/lkas.png", 110, 110)
 
-    self._cards: dict[str, TapCard | ValueCard] = {}
+    self._cards: dict[str, TapTile | ValueTile] = {}
     for key in rules.GROUP_KEYS[group]:
       text = TEXT[key]
       if key in rules.TOGGLE_KEYS:
-        card = TapCard(tr(text.title), tr(text.hint), lambda k=key: self._on_toggle(k), describe(key))
+        card = TapTile(tr(text.title), tr(text.hint), lambda k=key: self._on_toggle(k), describe(key))
       else:
-        card = ValueCard(tr(text.title), " ", lambda k=key: self._on_choose(k), describe(key))
+        card = ValueTile(tr(text.title), " ", lambda k=key: self._on_choose(k), describe(key))
       card.set_visible(lambda k=key: k in self._offers)
       card.set_enabled(lambda k=key: k in self._offers and self._offers[k].enabled)
       self._cards[key] = card

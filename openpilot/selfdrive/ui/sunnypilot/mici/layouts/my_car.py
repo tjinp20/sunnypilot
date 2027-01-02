@@ -10,21 +10,20 @@ from enum import StrEnum
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.widgets.button import BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, SettingDescriptionDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_driving as driving
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import my_car_rules as rules
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import shots_page
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.my_car_rules import Control, Lock
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.states_page import StatesPage, count_text
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tiles import THIRD, InfoTile, SwitchTile, TapTile, Tile, TilePage, ValueTile
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.ui.drive_shot import saved_shots
 from openpilot.sunnypilot.selfdrive.ui.home_place import HOME_METERS
 from openpilot.sunnypilot.selfdrive.ui.road_worlds import DEFAULT_WORLD, SHUFFLE
 from openpilot.sunnypilot.selfdrive.ui.route_line import Place, meters_between
-from openpilot.system.ui.lib.application import gui_app, MousePos
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
-from openpilot.system.ui.widgets.scroller import NavScroller
 
 SYNC_INTERVAL = 1.0  # seconds between checks for a change made somewhere else, such as the big screen menu or sunnylink
 
@@ -126,6 +125,8 @@ DRAWN_CAR_PARAM = "DrawnRoadCar"
 SIDE_ROADS_PARAM = "DrawnRoadSideRoads"
 REAL_LINES_PARAM = "DrawnRoadRealLines"
 NEXT_LANES_PARAM = "DrawnRoadNextLanes"
+REAL_COLORS_PARAM = "DrawnRoadRealColors"
+REAL_SKY_PARAM = "DrawnRoadRealSky"
 
 
 @dataclass(frozen=True)
@@ -137,50 +138,42 @@ class DeviceSwitch:
   also: tuple[str, ...] = ()  # params that go with it. The switch shows on once all of them are
 
 
-DEVICE_SWITCHES = (
+# what you hear
+SOUND_SWITCHES = (
   DeviceSwitch(QUIET_PARAM, tr_noop("quiet mode"), tr_noop("fewer chimes"),
                tr_noop("Mute the engage, disengage and refuse chimes, one time prompts, and the first pay attention chime. " +
                        "Warnings that repeat until you act, like take control and driver distracted, always play.")),
   DeviceSwitch(GENTLE_PARAM, tr_noop("soft sounds"), tr_noop("gentler chimes"),
                tr_noop("The engage, disengage and refuse chimes, one time prompts, and the first pay attention chime fade in " +
                        "and play at half the level. Warnings that repeat until you act stay exactly as they are.")),
+)
+
+# the strip along the bottom of the driving screen, and all that it can show
+STRIP_SWITCHES = (
   DeviceSwitch(STRIP_PARAM, tr_noop("status strip"), tr_noop("driving screen"),
                tr_noop("Fill the driving screen with the camera, and show your speed, the set speed, and what sunnypilot is controlling " +
                        "in a strip along the bottom. Turn off for the stock side panel.")),
-)
-
-# what the status strip can do besides the speeds, on a page of their own
-STRIP_SWITCHES = (
-  DeviceSwitch(LANE_LIGHT_PARAM, tr_noop("lane light"), tr_noop("follows blinkers"),
-               tr_noop("When you signal, a light runs along the status strip to that side, and the strip stays up during the lane change " +
-                       "messages. Every other alert looks the way it always did. Needs the status strip.")),
   DeviceSwitch(RED_LIGHT_PARAM, tr_noop("red light"), tr_noop("timer and chime"),
                tr_noop("Counts how long you have been stopped, and chimes when the light turns green or the car ahead moves off. Only works " +
                        "while cruise is off, and it can miss one or get it wrong. Always look for yourself before you go."),
                also=("LeadDepartAlert", "StandstillTimer")),
-  DeviceSwitch(NIGHT_STRIP_PARAM, tr_noop("night strip"), tr_noop("dim and warm"),
-               tr_noop("After sunset the status strip gets dimmer and warmer, so it is easier on your eyes. The steering icon stays green " +
-                       "when sunnypilot steers.")),
-  DeviceSwitch(ROAD_NAME_PARAM, tr_noop("road name"), tr_noop("needs offline map"),
-               tr_noop("Show the name of the street you are on in the status strip. It comes from the offline map, so download your area first.")),
   DeviceSwitch(LIMIT_SIGN_PARAM, tr_noop("limit sign"), tr_noop("amber when over"),
                tr_noop("Show the speed limit between your speed and the set speed. It turns amber when you are over the limit by more than " +
                        "your own offset, and dims when the limit is only the last one it saw. Signs can be missed or read wrong.")),
-  DeviceSwitch(SLOW_NOTES_PARAM, tr_noop("why it slows"), tr_noop("curve or limit"),
-               tr_noop("Says in the status strip when sunnypilot slows down for a curve or for a lower speed limit. " +
-                       "Only on cars whose speed sunnypilot sets.")),
-  DeviceSwitch(TRAFFIC_PARAM, tr_noop("traffic timer"), tr_noop("stop and go"),
-               tr_noop("Counts how long you have been in stop and go traffic on a fast road, in the status strip and in the drive recap. " +
-                       "It takes about two minutes until it is sure.")),
+  DeviceSwitch(ROAD_NAME_PARAM, tr_noop("road name"), tr_noop("needs offline map"),
+               tr_noop("Show the name of the street you are on in the status strip. It comes from the offline map, so download your area first.")),
   DeviceSwitch(GAP_PARAM, tr_noop("gap meter"), tr_noop("car ahead"),
                tr_noop("A thin line behind the car ahead, and how many seconds you are behind it while that is less than 1.8. " +
                        "It is measured by the camera and can be off by a few tenths. It is not a warning.")),
-)
-STRIP_TITLE = tr_noop("strip extras")
-STRIP_HINT = tr_noop("lights, timer, roads")
-
-# the ones that only change how the device looks and sounds, on a page of their own
-LOOK_SWITCHES = (
+  DeviceSwitch(TRAFFIC_PARAM, tr_noop("traffic timer"), tr_noop("stop and go"),
+               tr_noop("Counts how long you have been in stop and go traffic on a fast road, in the status strip and in the drive recap. " +
+                       "It takes about two minutes until it is sure.")),
+  DeviceSwitch(SLOW_NOTES_PARAM, tr_noop("why it slows"), tr_noop("curve or limit"),
+               tr_noop("Says in the status strip when sunnypilot slows down for a curve or for a lower speed limit. " +
+                       "Only on cars whose speed sunnypilot sets.")),
+  DeviceSwitch(LANE_LIGHT_PARAM, tr_noop("lane light"), tr_noop("follows blinkers"),
+               tr_noop("When you signal, a light runs along the status strip to that side, and the strip stays up during the lane change " +
+                       "messages. Every other alert looks the way it always did. Needs the status strip.")),
   DeviceSwitch(GLOW_PARAM, tr_noop("engage glow"), tr_noop("light on the strip"),
                tr_noop("A light runs along the status strip when sunnypilot starts steering, and the edge fades out in white when it stops. " +
                        "Needs the status strip.")),
@@ -190,6 +183,13 @@ LOOK_SWITCHES = (
   DeviceSwitch(CAR_LOOKS_PARAM, tr_noop("car looks"), tr_noop("color and chime"),
                tr_noop("Give each of your cars its own color around the status strip and its own engage chime: blue for the CR-V, purple for the " +
                        "Corolla. Quiet mode mutes the chime. All other sounds stay the same.")),
+  DeviceSwitch(NIGHT_STRIP_PARAM, tr_noop("night strip"), tr_noop("dim and warm"),
+               tr_noop("After sunset the status strip gets dimmer and warmer, so it is easier on your eyes. The steering icon stays green " +
+                       "when sunnypilot steers.")),
+)
+
+# what comes after a drive, or is kept from it
+DRIVE_SWITCHES = (
   DeviceSwitch(RECAP_PARAM, tr_noop("drive recap"), tr_noop("when you park"),
                tr_noop("When you shift into park after a drive, the sun goes down and a recap comes up: distance, time, top speed, how much " +
                        "sunnypilot steered, and alerts. It goes away when you shift out of park or when there is an alert. Tap to skip.")),
@@ -208,6 +208,13 @@ LOOK_SWITCHES = (
   DeviceSwitch(STATES_PARAM, tr_noop("state lines"), tr_noop("welcome to..."),
                tr_noop("A welcome in the state's colors when you drive into another one, and a map of all the ones you have driven in. " +
                        "Works without the internet. The list is saved on this device only.")),
+)
+
+# the screens while the car is parked, and where home is
+HOME_SWITCHES = (
+  DeviceSwitch(HOME_WELCOME_PARAM, tr_noop("welcome home"), tr_noop("when you park"),
+               tr_noop("When you park at home, the lights of a house come on before the drive recap. " +
+                       "Needs drive recap, and a home saved on this page.")),
   DeviceSwitch(CAR_ON_ROAD_PARAM, tr_noop("your car"), tr_noop("on home screen"),
                tr_noop("The car you are in pulls up on the home screen's road, with its lights on after dark.")),
   DeviceSwitch(SEASONS_PARAM, tr_noop("seasons"), tr_noop("on the road"),
@@ -216,8 +223,6 @@ LOOK_SWITCHES = (
   DeviceSwitch(SCREEN_SAVER_PARAM, tr_noop("night road"), tr_noop("screensaver"),
                tr_noop("Show a road at night for a few minutes when the device is parked and idle, instead of turning the screen off right away.")),
 )
-LOOKS_TITLE = tr_noop("looks")
-LOOKS_HINT = tr_noop("glow, recap, chimes")
 
 DRAWN_SWITCHES = (
   DeviceSwitch(DRAWN_ROAD_PARAM, tr_noop("drawn road"), tr_noop("instead of camera"),
@@ -230,15 +235,21 @@ DRAWN_SWITCHES = (
                tr_noop("Shows the side streets, forks and ramps that meet your road. They come from the maps you downloaded and from GPS, not from " +
                        "the camera, so a new road can be missing and they can be a few car lengths off. It is only a picture: the car does " +
                        "not steer or brake by it.")),
-  DeviceSwitch(REAL_LINES_PARAM, tr_noop("real lines"), tr_noop("as the camera sees them"),
+  DeviceSwitch(REAL_LINES_PARAM, tr_noop("real lines"), tr_noop("from the camera"),
                tr_noop("Shows which lane lines are solid and which have gaps, yellow lines, and the shoulder past the last line. It takes a " +
                        "few seconds of driving to tell. Where the paint is worn or covered, a line has gaps, as without this. A place to park looks " +
                        "like a shoulder. It is only a picture: the car does not steer or brake by it.")),
   DeviceSwitch(NEXT_LANES_PARAM, tr_noop("next lanes"), tr_noop("cars ahead in them"),
                tr_noop("Also shows moving cars ahead in the lanes next to yours, as this car's own radar or camera follows them. It can miss one or " +
                        "draw it a little off, and it does not see beside or behind you. Always look for yourself before you change lanes.")),
+  DeviceSwitch(REAL_COLORS_PARAM, tr_noop("real colors"), tr_noop("of other cars"),
+               tr_noop("The cars ahead get the color the camera sees: white, silver, gray, black, red, orange, yellow, green or blue. Only by day, " +
+                       "and it takes a second or two. In the shade or against a low sun it can be wrong, and a dark blue car looks black or gray.")),
+  DeviceSwitch(REAL_SKY_PARAM, tr_noop("real sky"), tr_noop("clear or cloudy"),
+               tr_noop("The drawn sky is clear, cloudy or gray, as the camera sees it. Only by day, in the mountains, on the coast, in the desert " +
+                       "and in fall. The other backgrounds keep their night sky.")),
 )
-DRAWN_TITLE, DRAWN_OFF = tr_noop("drawn road"), tr_noop("off")
+WORLD_TITLE = tr_noop("background")
 # what it goes through: all of road_worlds.WORLDS, with a title and a hint
 SHUFFLE_TEXT = (tr_noop("shuffle"), tr_noop("new every drive"))
 WORLD_TEXT = {
@@ -252,12 +263,7 @@ WORLD_TEXT = {
 }
 WORLD_CHOICES = {SHUFFLE: SHUFFLE_TEXT} | WORLD_TEXT
 
-HOME_SWITCHES = (
-  DeviceSwitch(HOME_WELCOME_PARAM, tr_noop("welcome home"), tr_noop("when you park"),
-               tr_noop("When you park at home, the lights of a house come on before the drive recap. " +
-                       "Needs drive recap, and a home saved on this page.")),
-)
-HOME_TITLE, HOME_SAVED, HOME_NOT_SET = tr_noop("home"), tr_noop("saved"), tr_noop("not set yet")
+HOME_SAVED, HOME_NOT_SET = tr_noop("saved"), tr_noop("not set yet")
 SET_HOME_TITLE, FORGET_HOME_TITLE = tr_noop("this is home"), tr_noop("forget home")
 SET_HOME_CONFIRM, FORGET_HOME_CONFIRM = tr_noop("slide to save as home"), tr_noop("slide to forget home")
 SET_HOME_HELP = tr_noop("Do this parked at home: shift into park, leave the car on, and wait until this card says it is ready. After a start, " +
@@ -280,46 +286,19 @@ CONTROL_LINE = {
 }
 
 
-class CarInfoCard(GreyBigButton):
-  """The car's name, and one line on what sunnypilot controls in it."""
-  LINE_FONT_SIZES = (36, 32, 28)
-
-  def set_info(self, name: str, line: str):
-    if (name, line) == (self.text, self.value):
-      return
-    self.set_text(name)
-    self.set_value(line)
-    # a long car or brand name makes the line wrap further: shrink it until it fits under the name
-    width = self._subtitle_width_hint()
-    room = self._rect.height - 2 * self.LABEL_VERTICAL_PADDING - self._label.get_content_height(self._title_width_hint())
-    for size in self.LINE_FONT_SIZES:
-      self._sub_label.set_font_size(size)
-      if self._sub_label.get_content_height(width) <= room:
-        break
-
-
-class CarSettingToggle(BigToggle):
-  """A toggle that asks before it flips, so the page can require a slide to confirm first."""
+class CarSettingTile(TapTile):
+  """A setting of the car. It asks the page before it flips, which can want a slide to confirm first."""
 
   def __init__(self, key: str, on_request: Callable[[str, bool], None], describe: Callable[[str], str]):
     text = TEXT[key]
-    super().__init__(tr(text.title), tr(text.hint))
+    super().__init__(tr(text.title), tr(text.hint), lambda: on_request(key, not self._checked))
     self.key = key
-    self._on_request = on_request
     # built on each long press, since the details depend on the car
     self.set_long_press_callback(lambda: gui_app.push_widget(SettingDescriptionDialog(tr(text.title), describe(key))))
 
-  def _get_label_font_size(self):
-    # a title that takes two lines has to leave room for the hint under it
-    return 48 if len(self.text) <= 12 else 42
-
-  def _handle_mouse_release(self, mouse_pos: MousePos):
-    super(BigToggle, self)._handle_mouse_release(mouse_pos)  # the tap itself. BigToggle would flip the pill right away.
-    self._on_request(self.key, not self._checked)
-
 
 SWITCH_PARAMS = {switch.param: (switch.param, *switch.also)
-                 for switch in (*DEVICE_SWITCHES, *STRIP_SWITCHES, *LOOK_SWITCHES, *DRAWN_SWITCHES, *HOME_SWITCHES)}
+                 for switch in (*SOUND_SWITCHES, *STRIP_SWITCHES, *DRIVE_SWITCHES, *DRAWN_SWITCHES, *HOME_SWITCHES)}
 
 
 def set_device_switch(param: str, state: bool):
@@ -328,20 +307,25 @@ def set_device_switch(param: str, state: bool):
   ui_state.update_params()  # the screens read these from ui_state. The sound process reads its own itself
 
 
-def device_toggles(switches: tuple[DeviceSwitch, ...]) -> dict[str, BigToggle]:
+def device_toggles(switches: tuple[DeviceSwitch, ...]) -> dict[str, SwitchTile]:
   return {
-    switch.param: BigToggle(tr(switch.title), tr(switch.hint), description=tr(switch.description),
-                            toggle_callback=lambda state, param=switch.param: set_device_switch(param, state))
+    switch.param: SwitchTile(tr(switch.title), tr(switch.hint), description=tr(switch.description),
+                             toggle_callback=lambda state, param=switch.param: set_device_switch(param, state))
     for switch in switches
   }
 
 
-def sync_device_toggles(toggles: dict[str, BigToggle]):
+def sync_device_toggles(toggles: dict[str, SwitchTile]):
   for param, toggle in toggles.items():
     toggle.set_checked(all(ui_state.params.get(key, return_default=True) for key in SWITCH_PARAMS[param]))
 
 
-class SwitchPage(NavScroller):
+def show_value(tile: Tile, value: str):
+  if tile.get_value() != value:
+    tile.set_value(value)
+
+
+class SwitchPage(TilePage):
   """A page with some of the device's own switches."""
 
   def __init__(self, switches: tuple[DeviceSwitch, ...]):
@@ -364,29 +348,47 @@ class SwitchPage(NavScroller):
     sync_device_toggles(self._toggles)
 
 
-class DrawnRoadPage(SwitchPage):
-  """The switch for the drawn road, and a card for each of its worlds, the current one lit."""
+class WorldPage(TilePage):
+  """The backgrounds of the drawn road, the current one lit."""
 
-  def __init__(self):
-    super().__init__(DRAWN_SWITCHES)
-    for param in (DRAWN_CAR_PARAM, SIDE_ROADS_PARAM, REAL_LINES_PARAM):
-      self._toggles[param].set_visible(lambda: ui_state.drawn_road)
-    self._toggles[NEXT_LANES_PARAM].set_visible(lambda: ui_state.drawn_road and ui_state.sees_next_lanes)
-    self._world_cards = {name: driving.TapCard(tr(title), tr(hint), lambda name=name: self._pick(name))
-                         for name, (title, hint) in WORLD_CHOICES.items()}
-    for card in self._world_cards.values():
-      card.set_visible(lambda: ui_state.drawn_road)
-    self._scroller.add_widgets(list(self._world_cards.values()))
+  def __init__(self, on_pick: Callable[[], None]):
+    super().__init__()
+    self._on_pick = on_pick
+    self._cards = {name: TapTile(tr(title), tr(hint), lambda name=name: self._pick(name)) for name, (title, hint) in WORLD_CHOICES.items()}
+    self._scroller.add_widgets(list(self._cards.values()))
+
+  def show_event(self):
+    super().show_event()
+    self._sync()
 
   def _sync(self):
-    super()._sync()
-    for name, card in self._world_cards.items():
+    for name, card in self._cards.items():
       card.set_checked(name == current_world())
 
   def _pick(self, name: str):
     ui_state.params.put(DRAWN_WORLD_PARAM, name, block=True)
     ui_state.update_params()
     self._sync()
+    self._on_pick()
+
+
+class DrawnRoadPage(SwitchPage):
+  """The switch for the drawn road, its background, and what it shows."""
+
+  def __init__(self):
+    super().__init__(DRAWN_SWITCHES)
+    for param in (DRAWN_CAR_PARAM, SIDE_ROADS_PARAM, REAL_LINES_PARAM, REAL_COLORS_PARAM, REAL_SKY_PARAM):
+      self._toggles[param].set_visible(lambda: ui_state.drawn_road)
+    self._toggles[NEXT_LANES_PARAM].set_visible(lambda: ui_state.drawn_road and ui_state.sees_next_lanes)
+    self._world_page = WorldPage(self._sync)
+    self._world_card = ValueTile(tr(WORLD_TITLE), "", lambda: gui_app.push_widget(self._world_page))
+    self._world_card.set_visible(lambda: ui_state.drawn_road)
+    self._scroller.add_widget(self._world_card)
+    self._scroller.items.insert(1, self._scroller.items.pop())  # right below the switch
+
+  def _sync(self):
+    super()._sync()
+    show_value(self._world_card, tr(WORLD_CHOICES[current_world()][0]))
 
 
 def current_world() -> str:
@@ -406,22 +408,20 @@ def home_hint() -> HomeHint:
 
 
 class HomePage(SwitchPage):
-  """The switch for the welcome home, and where home is."""
+  """What the screen shows while parked, and where home is."""
 
   def __init__(self):
     super().__init__(HOME_SWITCHES)
     self._icon = gui_app.texture("icons_mici/settings/device/lkas.png", 110, 110)
-    self._set_card = driving.ValueCard(tr(SET_HOME_TITLE), "", self._ask_to_save)
-    self._forget_card = driving.ValueCard(tr(FORGET_HOME_TITLE), tr(HOME_SAVED), self._ask_to_forget)
+    self._set_card = ValueTile(tr(SET_HOME_TITLE), "", self._ask_to_save)
+    self._forget_card = ValueTile(tr(FORGET_HOME_TITLE), tr(HOME_SAVED), self._ask_to_forget)
     self._set_card.set_visible(lambda: ui_state.home_welcome)  # with it off nobody looks where the car is
     self._forget_card.set_visible(lambda: ui_state.home is not None)
     self._scroller.add_widgets([self._set_card, self._forget_card])
 
   def _sync(self):
     super()._sync()
-    hint = tr(home_hint())
-    if self._set_card.get_value() != hint:
-      self._set_card.set_value(hint)
+    show_value(self._set_card, tr(home_hint()))
 
   def _ask_to_save(self):
     here = ui_state.here
@@ -439,19 +439,39 @@ class HomePage(SwitchPage):
     self._sync()
 
 
-class MyCarLayoutMici(NavScroller):
+class DrivesPage(SwitchPage):
+  """What comes after a drive, and what there is to look at from them: the pictures and the states."""
+
+  def __init__(self):
+    super().__init__(DRIVE_SWITCHES)
+    self._shots = 0  # how many there are
+    self._shots_page = shots_page.ShotsPage()
+    self._shots_card = ValueTile(tr("your shots"), "", lambda: gui_app.push_widget(self._shots_page))
+    self._shots_card.set_visible(lambda: self._shots > 0 and (ui_state.parked or not ui_state.started))  # not something to look at on the road
+    self._states_page = StatesPage()
+    self._states_card = ValueTile(tr("your states"), "", lambda: gui_app.push_widget(self._states_page))
+    self._states_card.set_visible(lambda: ui_state.state_lines and bool(ui_state.state_watch.visited))
+    self._scroller.add_widgets([self._shots_card, self._states_card])
+
+  def _sync(self):
+    super()._sync()
+    self._shots = len(saved_shots())
+    show_value(self._shots_card, shots_page.count_text(self._shots))
+    show_value(self._states_card, count_text(len(ui_state.state_watch.visited)))
+
+
+class CarPage(TilePage):
   """The detected car, what sunnypilot controls in it, and the driving settings that apply to it."""
 
   def __init__(self):
     super().__init__()
-    self._platforms = rules.load_platforms()
     self._offers: dict[str, rules.Offer] = {}
     self._last_sync = 0.0
 
     self._slide_icon = gui_app.texture("icons_mici/settings/device/lkas.png", 110, 110)
-    self._info = CarInfoCard(tr(NO_CAR_TITLE), tr(NO_CAR_LINE))
+    self._info = InfoTile(tr(NO_CAR_TITLE), tr(NO_CAR_LINE))
 
-    self._toggles = {key: CarSettingToggle(key, self._on_request, self._describe) for key in rules.SETTING_KEYS}
+    self._toggles = {key: CarSettingTile(key, self._on_request, self._describe) for key in rules.SETTING_KEYS}
     for key, toggle in self._toggles.items():
       toggle.set_visible(lambda k=key: k in self._offers)
       toggle.set_enabled(lambda k=key: k in self._offers and self._offers[k].enabled)
@@ -459,37 +479,17 @@ class MyCarLayoutMici(NavScroller):
     # sunnypilot's driving options that the small screen had no switch for, one sub-page for each group
     self._groups: dict[driving.Group, list[driving.Offer]] = {}
     self._group_pages = {group: driving.DrivingOptionsPage(group) for group in driving.Group}
-    self._group_cards = {group: driving.ValueCard(tr(driving.GROUP_TEXT[group][0]), tr(driving.GROUP_TEXT[group][1]),
-                                                  lambda g=group: gui_app.push_widget(self._group_pages[g]))
+    self._group_cards = {group: ValueTile(tr(driving.GROUP_TEXT[group][0]), tr(driving.GROUP_TEXT[group][1]),
+                                          lambda g=group: gui_app.push_widget(self._group_pages[g]))
                          for group in driving.Group}
     for group, card in self._group_cards.items():
       card.set_visible(lambda g=group: g in self._groups)
       card.set_enabled(lambda g=group: g in self._groups and driving.rules.group_lock(self._groups[g]) == driving.Lock.NONE)
 
-    self._device_toggles = device_toggles(DEVICE_SWITCHES)
-    self._strip_page = SwitchPage(STRIP_SWITCHES)
-    self._strip_card = driving.ValueCard(tr(STRIP_TITLE), tr(STRIP_HINT), lambda: gui_app.push_widget(self._strip_page))
-    self._looks_page = SwitchPage(LOOK_SWITCHES)
-    self._looks_card = driving.ValueCard(tr(LOOKS_TITLE), tr(LOOKS_HINT), lambda: gui_app.push_widget(self._looks_page))
-
-    self._drawn_page = DrawnRoadPage()
-    self._drawn_card = driving.ValueCard(tr(DRAWN_TITLE), "", lambda: gui_app.push_widget(self._drawn_page))
-    self._home_page = HomePage()
-    self._home_card = driving.ValueCard(tr(HOME_TITLE), "", lambda: gui_app.push_widget(self._home_page))
-    self._states_page = StatesPage()
-    self._states_card = driving.ValueCard(tr("your states"), "", lambda: gui_app.push_widget(self._states_page))
-    self._states_card.set_visible(lambda: ui_state.state_lines and bool(ui_state.state_watch.visited))
-    self._shots = 0  # how many there are
-    self._shots_page = shots_page.ShotsPage()
-    self._shots_card = driving.ValueCard(tr("your shots"), "", lambda: gui_app.push_widget(self._shots_page))
-    self._shots_card.set_visible(lambda: self._shots > 0 and (ui_state.parked or not ui_state.started))  # not something to look at on the road
-
-    # the MADS options sit right after MADS, the other two groups after the car's own toggles
+    # the MADS options sit right below MADS, the other two groups after the car's own toggles
     car_toggles = [toggle for key, toggle in self._toggles.items() if key != rules.MADS]
     self._scroller.add_widgets([self._info, self._toggles[rules.MADS], self._group_cards[driving.Group.MADS], *car_toggles,
-                                self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS],
-                                *self._device_toggles.values(), self._strip_card, self._looks_card, self._drawn_card,
-                                self._home_card, self._states_card, self._shots_card])
+                                self._group_cards[driving.Group.LANE_CHANGE], self._group_cards[driving.Group.CRUISE_STEPS]])
 
     ui_state.add_offroad_transition_callback(self._sync)
     ui_state.add_engaged_transition_callback(self._sync)
@@ -515,43 +515,20 @@ class MyCarLayoutMici(NavScroller):
                                     enforce_stock=params.get_bool(rules.TOYOTA_STOCK_LONG),
                                     engaged=ui_state.engaged, offroad=ui_state.is_offroad())
     self._offers = {offer.key: offer for offer in offers}
-    sync_device_toggles(self._device_toggles)
-    states = count_text(len(ui_state.state_watch.visited))
-    if self._states_card.get_value() != states:
-      self._states_card.set_value(states)
-    self._shots = len(saved_shots())
-    shots = shots_page.count_text(self._shots)
-    if self._shots_card.get_value() != shots:
-      self._shots_card.set_value(shots)
-
-    drawn = tr(WORLD_CHOICES[current_world()][0] if params.get_bool(DRAWN_ROAD_PARAM) else DRAWN_OFF)
-    if self._drawn_card.get_value() != drawn:
-      self._drawn_card.set_value(drawn)
-    home = tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)
-    if self._home_card.get_value() != home:
-      self._home_card.set_value(home)
 
     self._groups = driving.current_groups()
     for group, group_offers in self._groups.items():
       lock = driving.rules.group_lock(group_offers)
-      line = tr(driving.GROUP_TEXT[group][1] if lock == driving.Lock.NONE else driving.LOCK_HINT[lock])
-      if self._group_cards[group].get_value() != line:
-        self._group_cards[group].set_value(line)
+      show_value(self._group_cards[group], tr(driving.GROUP_TEXT[group][1] if lock == driving.Lock.NONE else driving.LOCK_HINT[lock]))
 
     for offer in offers:
       toggle = self._toggles[offer.key]
       toggle.set_checked(not offer.shown_off and params.get_bool(offer.key))
-      hint = self._hint(offer)
-      if toggle.get_value() != hint:
-        toggle.set_value(hint)
+      show_value(toggle, self._hint(offer))
 
     mode = rules.control_mode(CP, has_long, has_icbm)
-    if mode == Control.UNKNOWN:
-      title, line = tr(NO_CAR_TITLE), tr(NO_CAR_LINE)
-    else:
-      title = rules.car_name(CP.carFingerprint, CP.brand, self._platforms, params.get("CarPlatformBundle")).lower()
-      line = tr(CONTROL_LINE[mode]).format(brand=CP.brand)
-    self._info.set_info(title, line)
+    self._info.set_info(current_car() or tr(NO_CAR_TITLE),
+                        tr(NO_CAR_LINE) if mode == Control.UNKNOWN else tr(CONTROL_LINE[mode]).format(brand=CP.brand))
 
   @staticmethod
   def _hint(offer: rules.Offer) -> str:
@@ -591,3 +568,83 @@ class MyCarLayoutMici(NavScroller):
     rules.apply_setting(ui_state.params, key, state)
     ui_state.update_params()
     self._sync()
+
+
+PLATFORMS: dict[str, dict] = {}
+
+
+def current_car() -> str:
+  """The name of the detected car, empty before there was one."""
+  CP = ui_state.CP
+  if rules.control_mode(CP, ui_state.has_longitudinal_control, ui_state.has_icbm) == Control.UNKNOWN:
+    return ""
+  if not PLATFORMS:
+    PLATFORMS.update(rules.load_platforms())
+  return rules.car_name(CP.carFingerprint, CP.brand, PLATFORMS, ui_state.params.get("CarPlatformBundle")).lower()
+
+
+class Section(StrEnum):
+  """What is on the first page: six tiles that are all on the screen at once."""
+  DRIVING = tr_noop("driving")
+  SOUNDS = tr_noop("sounds")
+  STRIP = tr_noop("status strip")
+  DRAWN = tr_noop("drawn road")
+  DRIVES = tr_noop("after a drive")
+  HOME = tr_noop("home")
+
+
+ON, OFF = tr_noop("on"), tr_noop("off")
+QUIET, SOFT, NORMAL = tr_noop("quiet"), tr_noop("soft"), tr_noop("normal")
+
+
+def section_line(section: Section) -> str:
+  """What is set in there, for the tile that opens it."""
+  def on(param: str) -> bool:
+    return bool(ui_state.params.get(param, return_default=True))
+  match section:
+    case Section.DRIVING:
+      return current_car() or tr(NO_CAR_TITLE)
+    case Section.SOUNDS:
+      return tr(QUIET if on(QUIET_PARAM) else SOFT if on(GENTLE_PARAM) else NORMAL)
+    case Section.STRIP:
+      return tr(ON if on(STRIP_PARAM) else OFF)
+    case Section.DRAWN:
+      return tr(WORLD_CHOICES[current_world()][0] if on(DRAWN_ROAD_PARAM) else OFF)
+    case Section.DRIVES:
+      shots = len(saved_shots())
+      return shots_page.count_text(shots) if shots else tr(ON if on(RECAP_PARAM) else OFF)
+    case Section.HOME:
+      return tr(HOME_SAVED if ui_state.home is not None else HOME_NOT_SET)
+
+
+class MyCarLayoutMici(TilePage):
+  """The way in: a tile for each group of settings, with what is set in it."""
+
+  def __init__(self):
+    super().__init__()
+    self._last_sync = 0.0
+    self._pages: dict[Section, TilePage] = {
+      Section.DRIVING: CarPage(),
+      Section.SOUNDS: SwitchPage(SOUND_SWITCHES),
+      Section.STRIP: SwitchPage(STRIP_SWITCHES),
+      Section.DRAWN: DrawnRoadPage(),
+      Section.DRIVES: DrivesPage(),
+      Section.HOME: HomePage(),
+    }
+    self._tiles = {section: ValueTile(tr(section), "", lambda s=section: gui_app.push_widget(self._pages[s]), wide=THIRD) for section in Section}
+    self._scroller.add_widgets(list(self._tiles.values()))
+
+  def show_event(self):
+    super().show_event()
+    ui_state.update_params()
+    self._sync()
+
+  def _update_state(self):
+    super()._update_state()
+    if rl.get_time() - self._last_sync > SYNC_INTERVAL:
+      self._sync()
+
+  def _sync(self):
+    self._last_sync = rl.get_time()
+    for section, tile in self._tiles.items():
+      show_value(tile, section_line(section))

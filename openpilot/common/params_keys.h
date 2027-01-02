@@ -319,7 +319,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DrawnRoadCar", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: your own car on the drawn road. Without it there is just its path
     {"DrawnRoadWorld", {PERSISTENT | BACKUP, STRING, "mountains"}},  // comma four: what the drawn road goes through, one of WORLDS in road_worlds.py, or shuffle
     {"DrawnRoadNextLanes", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the cars ahead in the lanes next to yours on the drawn road, as the car's radar sees them
+    {"DrawnRoadRealColors", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the cars on the drawn road in their own colors, as the camera sees them
     {"DrawnRoadRealLines", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: solid lines, yellow lines and shoulders on the drawn road, as the camera sees them
+    {"DrawnRoadRealSky", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: as many clouds on the drawn road as the camera sees
     {"DrawnRoadSeen", {PERSISTENT, STRING}},  // comma four: with shuffle, the worlds that already had their turn
     {"DrawnRoadSideRoads", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the roads on the map that meet yours, on the drawn road
     {"DriveArt", {PERSISTENT | BACKUP, BOOL, "1"}},  // comma four: the line of the drive as light after you park. Never saved

@@ -18,13 +18,14 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from openpilot.system.ui.sunnypilot.widgets.road_scene import DAY, NIGHT, RGB, SUNSET, WHITE, Look, blend, mix
+from openpilot.system.ui.sunnypilot.widgets.road_scene import DAY, NIGHT, RGB, SUNSET, WHITE, Look, blend, mix, smooth
 
 DEFAULT_WORLD = "mountains"
 SHUFFLE = "shuffle"  # another one for every drive
 
 ROUND, HIGH = 1072, 48  # px, how wide the picture along the horizon is until it starts over, and how far it reaches up
 LIGHTS_HIGH = 44  # px, of the northern lights
+CLOUDS_HIGH = 50  # px, of the clouds: all of the sky
 FINE = 3  # painted that much larger and then averaged, for smooth edges
 SPRITE_HEIGHTS = (20, 60, 150)  # px. Things beside the road come in three sizes, so the ones far away stay clean
 MASTER = 300  # px, what those are averaged from
@@ -212,6 +213,37 @@ def northern_lights(scale: int) -> list[np.ndarray]:
   return [np.ascontiguousarray(curtain) for curtain in curtains]
 
 
+def paint_clouds(scale: int) -> list[np.ndarray]:
+  """Single clouds, and the sheet that covers the whole sky when there are more. Both are white and gray, and get their light later."""
+  c, rng = Canvas(ROUND, CLOUDS_HIGH, FINE * scale, around=True), random.Random(12)
+  for row, (up, large, count) in enumerate(((15, 0.50, 6), (26, 0.74, 5), (38, 1.02, 4))):  # the far ones are small and close to the horizon
+    for i in range(count):
+      x, y, size = (i + 0.33 * row + 0.5 * rng.random()) * ROUND / count, up + 5 * (rng.random() - 0.5), large * (0.8 + 0.4 * rng.random())
+      wide, foot = 42 * size, y - 1.4 * size
+      lumps = []
+      for at in np.linspace(-0.78, 0.78, 7):
+        lumps.append((x + wide * (at + 0.12 * (rng.random() - 0.5)), (1 - at * at) * size * (5.0 + 3.5 * rng.random()), size * (4.2 + 2.2 * rng.random())))
+      for rise, tint in ((-0.9, (178, 189, 208)), (0.0, (222, 229, 240)), (1.0, (252, 253, 255))):  # lit from above
+        for lx, high, wide_one in lumps:
+          c.shape([(px, max(py, foot + 0.5 * rise * size)) for px, py in zip(lx + 1.3 * wide_one * np.cos(CIRCLE), y + 0.55 * high + rise * size +
+                   (0.55 * high + 0.6 * wide_one) * np.sin(CIRCLE), strict=True)], tint)
+        c.shape([(x - wide, foot + (0.9 + 0.5 * rise) * size), (x - 0.7 * wide, y + (1.6 + rise) * size), (x + 0.7 * wide, y + (1.6 + rise) * size),
+                 (x + wide, foot + (0.9 + 0.5 * rise) * size), (x + 0.72 * wide, foot + 0.5 * rise * size), (x - 0.72 * wide, foot + 0.5 * rise * size)], tint)
+
+  a = (np.arange(ROUND * scale) + 0.5) / (ROUND * scale) * 2 * np.pi
+  down = (np.arange(CLOUDS_HIGH * scale)[:, None] + 0.5) / (CLOUDS_HIGH * scale)
+  away = 1 / (1.12 - down)  # the layers are closer together towards the horizon
+  light = np.zeros((CLOUDS_HIGH * scale, ROUND * scale))
+  for around, far, strength, turn in ((3, 2.2, 0.9, 4.9), (5, -3.1, 0.8, 1.5), (9, 4.3, 0.6, 5.1), (14, -5.5, 0.5, 3.7), (23, 7.7, 0.35, 0.6),
+                                      (37, 9.1, 0.25, 2.7)):
+    light += strength * np.sin(around * a + turn + far * away)
+  light = (light - light.min()) / np.ptp(light)
+  light = light * (0.86 + 0.14 * down) + 0.10 * down  # and it is brighter there
+  tint = np.array((150.0, 158.0, 172.0)) + np.array((76.0, 72.0, 66.0)) * light[..., None]
+  alpha = np.broadcast_to(np.clip((1 - down) * 5, 0, 1), light.shape)  # nothing shines through, which is quicker to draw
+  return [c.pixels(FINE), np.ascontiguousarray(np.rint(np.dstack([tint, 255 * alpha])).astype(np.uint8))]
+
+
 def paint_earth(scale: int) -> np.ndarray:
   size = 30 * scale * FINE  # px, all around it
   c, rng = Canvas(2, 2, size / 2), random.Random(9)
@@ -359,6 +391,11 @@ class World:
   earth: bool = False
   falling: str = ""  # "snow" or "leaves"
 
+  @property
+  def by_day(self) -> bool:
+    """Whether there is a day at all. The others are at night, whatever time it is, so the real clouds do not go with them."""
+    return self.look.stars < 0.5
+
 
 def along(*things: Thing, every: float) -> Row:
   return Row(things, things, every)
@@ -421,6 +458,12 @@ class Light:
   sun: float | None = None  # degrees above the horizon, None when nobody knows
   climbing: bool = False  # before noon
   rain: float = 0.0  # up to 1
+  clouds: float = 0.0  # how much of the sky they cover, up to 1
+
+  @property
+  def overcast(self) -> float:
+    """How gray the day is. Single clouds do not change that."""
+    return smooth((self.clouds - 0.4) / 0.5)
 
 
 # from a while before sunset until the end of dusk, by how high the sun is, and the same for the morning, from the bottom to the top.
@@ -472,6 +515,10 @@ def look_of(world: World, light: Light) -> Look:
                    sun=mix(look.sun, mix(glow, WHITE, 0.45), strength), ground=_through(below, look.ground, strength),
                    road=_through(below, look.road, strength), height=height, shine=look.shine + (0.85 - look.shine) * strength,
                    stars=look.stars * (1 - 0.7 * strength))
+  if (gray := light.overcast * world.air) > 0:
+    look = replace(look, top=mix(look.top, _gray(look.top, 0.95), 0.90 * gray), low=mix(look.low, _gray(look.low, 0.86), 0.85 * gray),
+                   ground=mix(look.ground, _gray(look.ground, 0.85), 0.30 * gray), road=mix(look.road, _gray(look.road, 0.90), 0.40 * gray),
+                   shine=look.shine * (1 - gray) ** 2, stars=look.stars * (1 - gray))
   if (rain := light.rain * world.air) > 0:
     clouds = math.sqrt(rain)  # even a little rain comes from a gray sky
     look = replace(look, top=mix(look.top, _gray(look.top, 0.95), 0.92 * clouds), low=mix(look.low, _gray(look.low, 0.72), 0.88 * clouds),
@@ -481,9 +528,19 @@ def look_of(world: World, light: Light) -> Look:
 
 
 def in_light(world: World, light: Light, tint: RGB) -> RGB:
-  """A color with the low sun or the rain on it."""
+  """A color with the low sun, the clouds or the rain on it."""
   strength, *_, below = low_sun(world, light)
-  return _through((190, 200, 216), _through(below, tint, strength), light.rain * world.air)
+  dull = _through((214, 220, 230), _through(below, tint, strength), light.overcast * world.air)
+  return _through((190, 200, 216), dull, light.rain * world.air)
+
+
+def light_on_clouds(look: Look) -> tuple[RGB, RGB]:
+  """What the single clouds and the sheet are tinted with: some of the sky's color, and as bright as that."""
+  most = max(look.low)
+  bright = mix((look.low[0] * 235 / most, look.low[1] * 235 / most, look.low[2] * 235 / most), WHITE, 0.62)
+  strength = min(1.0, 0.12 + most / 255)
+  gray = mix(_gray(look.low, 1.0), look.low, 0.35)
+  return (bright[0] * strength, bright[1] * strength, bright[2] * strength), (min(255, 1.15 * gray[0]), min(255, 1.15 * gray[1]), min(255, 1.15 * gray[2]))
 
 
 def light_on(world: World, light: Light) -> tuple[RGB, RGB]:
